@@ -4,7 +4,6 @@ reach. Exits change rarely on purpose: the target may tie an account to the IP a
 
 import asyncio
 import math
-import re
 import time
 from dataclasses import dataclass, field
 
@@ -14,13 +13,13 @@ from .checker import is_banned
 from .config import (
     LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
     LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
+    NAME_RE,
 )
 from .proxy import Proxy
 from .state import background, leases, pool, probe_times, reserve, stats
 from .upstream import Upstream, live_upstreams
 from .util import ip_literal, log
 
-NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 DAY = 86400
 TTL_MIN = 60
 LIMIT_REACHED = "max_switches_per_day reached"

@@ -82,7 +82,8 @@ class Attempt:
     """State of a single client request: proxies tried (at most DIAL_ATTEMPTS in total) and "suspects" that did not
     reply in time; they are penalized only if the request succeeds through another proxy."""
 
-    def __init__(self):
+    def __init__(self, lease_only=False):
+        self.lease_only = lease_only  # a lease port: without a usable lease the request is refused, never pooled
         self.tried = set()
         self.suspects = []  # (proxy, when, upstream, its downs when the tunnel was opened)
         self.skip = set()  # upstreams that failed to open a connection in this request
@@ -144,6 +145,8 @@ async def connect_via_pool(host, port, session, att):
         leases.kick_name(session.partition("#")[0])
         raise ConnectionError("the leased exit did not reply")
     via, target = lease_route(session)
+    if via == "none" and att.lease_only:
+        via = "refuse"
     if via == "none":
         try:
             r, w, p = await dial_through(host, port, att, lambda tried: pick(tried, session))

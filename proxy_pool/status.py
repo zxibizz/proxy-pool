@@ -7,7 +7,7 @@ import time
 from . import leases, state
 from .checker import client_hosts
 from .config import (
-    ALLOWED_PORTS, CHECK, CHECK_CONCURRENCY, CHECK_EXPECT, CHECK_URL, LISTEN_PORT, MITM_BAN_SECONDS,
+    ALLOWED_PORTS, CHECK, CHECK_CONCURRENCY, CHECK_EXPECT, CHECK_URL, LEASE_PORTS, LISTEN_PORT, MITM_BAN_SECONDS,
     PICK_TOP_MIN, PICK_TOP_SHARE, PROXY_ADDRESS, READY_MIN, RECHECK_SECONDS, REFRESH_SECONDS, RESERVE_BELOW,
     TLS, TLS_CHECK_HOSTS, UI_FILE, UPSTREAM,
 )
@@ -90,6 +90,9 @@ def metrics_text():
         g("proxy_pool_lease_generation", x.generation, f'{{name="{x.name}"}}')
     g("proxy_pool_lease_requests_total", stats["lease_requests"], kind="counter")
     g("proxy_pool_lease_refused_total", stats["lease_refused"], kind="counter")
+    for port, name in LEASE_PORTS.items():
+        g("proxy_pool_lease_port", 1, f'{{port="{port}",name="{name}"}}')
+    g("proxy_pool_lease_port_refused_total", stats["lease_port_refused"], kind="counter")
     g("proxy_pool_lease_probes_total", stats["lease_probes"], kind="counter")
     g("proxy_pool_lease_probes_skipped_total", stats["lease_probes_skipped"], kind="counter")
     srcs = sorted(list(source_ok.items()))
@@ -127,6 +130,8 @@ def status_json():
         "listen_port": LISTEN_PORT, "proxy_address": PROXY_ADDRESS, "allowed_ports": sorted(ALLOWED_PORTS),
         "active_connections": stats["active_conns"], "sticky_sessions": len(sticky),
         "leases": [leases.view(x) for x in lease_snapshot()],
+        "lease_ports": [{"port": port, "lease": name} for port, name in LEASE_PORTS.items()],
+        "lease_port_refused": stats["lease_port_refused"],
         "bytes": {"up": stats["bytes_up"], "down": stats["bytes_down"]},
         "first_byte": {"fail": stats["first_byte_fail"], "retry": stats["first_byte_retry"]},
         "checks": {"ok": stats["check_ok"], "fail": stats["check_fail"]},

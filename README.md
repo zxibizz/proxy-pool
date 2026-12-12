@@ -129,6 +129,28 @@ On this port:
 
 The login only names a session: any username is accepted. It is not access control, so keep this port as private as the main one.
 
+### Ports bound to a lease (no login)
+
+Some clients cannot authenticate to a proxy at all. A headless browser is the usual case: the login is set by an extension that may silently fail to apply, and then the browser does not use the proxy. For them, `LEASE_PORTS` opens ports that ask for no login and are bound to one [lease](#session-leases) each, as a comma-separated list of `port=lease`:
+
+```bash
+docker run -p 127.0.0.1:8090:8090 -p 127.0.0.1:8081:8081 -p 127.0.0.1:9100:9100 \
+  -e API_PORT=8081 -e API_TOKEN=change-me -e LEASE_PORTS=8090=job1 ghcr.io/zxibizz/proxy-pool
+```
+
+```bash
+chromium --proxy-server=http://pool:8090
+```
+
+> [!WARNING]
+> A lease port has no authentication: whoever can reach it uses the lease's exit, and so looks like your client to the site. Open it only to the clients meant to use it, for example with a network policy or a firewall rule.
+
+- It speaks HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
+- Every connection goes where the login `<lease>` with the password `egress=<current exit>` would take it on the main port: after the exit changes, new connections use the new one.
+- Without an `active` lease, or while its exit is out of rotation or has changed its address, the connection is refused (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. Either way no other proxy is tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
+- The port does not create the lease: `PUT` it through the API first. Traffic does not extend its `ttl`, and leases live in memory, so your program has to `GET` it regularly and `PUT` it again after a restart of the pool.
+- The client must not go around the proxy on an error. Where a leak of your own address matters, also block its direct route to the internet.
+
 ### Refusals
 
 | Situation | HTTP | SOCKS5 reply |
@@ -138,6 +160,7 @@ The login only names a session: any username is accepted. It is not access contr
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
 | The session's [lease](#session-leases) has no usable exit | `502` | `0x04` |
+| On a [lease port](#ports-bound-to-a-lease-no-login): the lease has no usable exit | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
 ## Session leases
@@ -328,6 +351,7 @@ Everything is set through environment variables. Durations are in seconds.
 |---|---|---|
 | `LISTEN_PORT` | `8080` | Proxy port (HTTP `CONNECT` and SOCKS5) |
 | `AUTH_PORT` | `0` | A second proxy port that [requires a login](#browsers-port-with-407), for browsers. `0`: off |
+| `LEASE_PORTS` | empty | Proxy ports without a login, each [bound to a lease](#ports-bound-to-a-lease-no-login): `port=lease,port=lease`. Empty: off |
 | `METRICS_PORT` | `9100` | Status page, JSON, metrics and health endpoints |
 | `ALLOWED_PORTS` | `443` | Comma-separated destination ports. Meant for TLS: the client must speak first, and its first message may be replayed through another proxy |
 | `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page |
@@ -436,8 +460,8 @@ Served on `METRICS_PORT`:
 | Endpoint | Returns |
 |---|---|
 | `GET /` | Status page: pool size, exit IPs, latency, traffic, proxy table, test button |
-| `GET /status` | The same as JSON, including every live proxy with its score and every lease |
-| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_`, including lease states and generations |
+| `GET /status` | The same as JSON, including every live proxy with its score, every lease and the lease ports |
+| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_`, including lease states, generations and lease port refusals |
 | `GET /healthz` | `200` while the event loop is alive |
 | `GET /readyz` | `200` once at least `READY_MIN` proxies are alive, otherwise `503` |
 | `POST /test` | One request through the pool: proxy used, exit IP, seconds, attempts |
@@ -487,7 +511,7 @@ The proxies are strangers' machines. Treat every one of them as hostile.
 - **HTTPS only.** By default only port 443 is tunneled. A proxy sees the destination and SNI, not the content.
 - **Never send logins, cookies, tokens or API keys** through the pool.
 - **Always verify certificates.** No `curl -k`, no `verify=False`. The pool's forger detection reduces the risk, it does not remove it.
-- **Keep the ports private.** The proxy and status ports have no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool and the leases. Only the [lease API](#session-leases) asks for a token, and it has no TLS.
+- **Keep the ports private.** The proxy and status ports have no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool and the leases. A [lease port](#ports-bound-to-a-lease-no-login) gives anyone who reaches it the exit of its lease. Only the [lease API](#session-leases) asks for a token, and it has no TLS.
 - **Connections are limited** on every port: `MAX_CONNS`, `METRICS_MAX_CONNECTIONS`, `API_MAX_CONNECTIONS`.
 - **Run it locked down:** read-only filesystem and a non-root user (the image runs as UID 65534).
 - **Hide your address** with `UPSTREAMS` if the proxies must not see it.

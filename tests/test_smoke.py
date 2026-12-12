@@ -45,7 +45,7 @@ def test_module_serves_status_and_metrics(tmp_path):
     # No sources and no upstreams: the process starts without any outbound traffic.
     sources = tmp_path / "sources.txt"
     sources.write_text("")
-    listen_port, metrics_port, auth_port = free_ports(3)
+    listen_port, metrics_port, auth_port, lease_port = free_ports(4)
     env = os.environ | {
         "SOURCES_FILE": str(sources),
         "UPSTREAMS": "",
@@ -53,6 +53,7 @@ def test_module_serves_status_and_metrics(tmp_path):
         "LISTEN_PORT": str(listen_port),
         "METRICS_PORT": str(metrics_port),
         "AUTH_PORT": str(auth_port),
+        "LEASE_PORTS": f"{lease_port}=job",
     }
     log_path = tmp_path / "proxy_pool.log"
     with log_path.open("wb") as log:
@@ -75,6 +76,11 @@ def test_module_serves_status_and_metrics(tmp_path):
                 client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
                 assert client.makefile("rb").read().startswith(b"HTTP/1.1 407 ")
             assert 'proxy_pool_requests_total{result="auth_required"} 1' in get(metrics_port, "/metrics")
+            with socket.create_connection(("127.0.0.1", lease_port), timeout=5) as client:
+                client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+                reply = client.makefile("rb").read()
+                assert reply.startswith(b"HTTP/1.1 502 ") and reply.endswith(b"lease job has no exit\n")
+            assert "proxy_pool_lease_port_refused_total 1" in get(metrics_port, "/metrics")
         finally:
             process.terminate()
             try:
@@ -94,3 +100,17 @@ def test_module_refuses_an_auth_port_already_in_use_by_another_listener(tmp_path
 
     assert result.returncode == 1
     assert f"AUTH_PORT and {other} are both {ports[other]}" in result.stderr
+
+
+@pytest.mark.parametrize("other", ["LISTEN_PORT", "AUTH_PORT", "METRICS_PORT", "API_PORT"])
+def test_module_refuses_a_lease_port_already_in_use_by_another_listener(tmp_path, other):
+    names = ["LISTEN_PORT", "AUTH_PORT", "METRICS_PORT", "API_PORT"]
+    ports = dict(zip(names, map(str, free_ports(4))))
+    env = os.environ | ports | {"LEASE_PORTS": f"{ports[other]}=job", "API_TOKEN": "test", "UPSTREAMS": "",
+                                "UPSTREAM": ""}
+    result = subprocess.run(
+        [sys.executable, "-m", "proxy_pool"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20
+    )
+
+    assert result.returncode == 1
+    assert f"LEASE_PORTS and {other} both use port {ports[other]}" in result.stderr

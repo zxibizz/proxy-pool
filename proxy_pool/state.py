@@ -31,7 +31,7 @@ pending_drops: list = []  # (proxy, upstream, its downs, its gen, time, suspend)
 stats = {
     "reserve_revived": 0, "reserve_checked": 0, "drops": 0,
     "requests_ok": 0, "requests_fail": 0, "requests_no_pool": 0, "requests_denied": 0, "requests_auth_required": 0,
-    "lease_requests": 0, "lease_refused": 0, "lease_probes": 0, "lease_probes_skipped": 0,
+    "lease_requests": 0, "lease_refused": 0, "lease_port_refused": 0, "lease_probes": 0, "lease_probes_skipped": 0,
     "dial_ok": 0, "dial_dead": 0, "dial_refused": 0, "dial_slow": 0, "dial_upstream": 0, "first_byte_fail": 0, "first_byte_retry": 0,
     "check_ok": 0, "check_fail": 0, "upstream_up": 0 if UPSTREAM else 1,
     "candidates": 0, "last_refresh": 0.0, "refresh_seconds": 0.0, "refreshing": 0,

@@ -1,6 +1,6 @@
 import pytest
 
-from proxy_pool.config import env
+from proxy_pool.config import env, parse_lease_ports
 from proxy_pool.sources import parse
 
 # parse() keeps only globally routable addresses, so the documentation ranges cannot be used as accepted examples.
@@ -81,3 +81,31 @@ def test_env_rejects_a_value_of_the_wrong_type(monkeypatch):
 
     with pytest.raises(ValueError):
         env("PROXY_POOL_TEST", 10)
+
+
+@pytest.mark.parametrize("text, ports", [
+    ("", {}),
+    ("8090=job1", {8090: "job1"}),
+    (" 8090 = job1 , 65535=a.b_c-d, ", {8090: "job1", 65535: "a.b_c-d"}),
+    ("8090=job1,8091=job1", {8090: "job1", 8091: "job1"}),
+])
+def test_parse_lease_ports(text, ports):
+    assert parse_lease_ports(text) == ports
+
+
+@pytest.mark.parametrize("text, message", [
+    ("job1", "expected port=lease"),
+    ("=job1", "port from 1 to 65535"),
+    ("0=job1", "port from 1 to 65535"),
+    ("65536=job1", "port from 1 to 65535"),
+    ("-1=job1", "port from 1 to 65535"),
+    ("80a=job1", "port from 1 to 65535"),
+    ("8090=", "lease name"),
+    ("8090=a b", "lease name"),
+    ("8090=job=1", "lease name"),
+    ("8090=" + "a" * 65, "lease name"),
+    ("8090=job1,8090=job2", "port 8090 is listed twice"),
+])
+def test_parse_lease_ports_rejects(text, message):
+    with pytest.raises(SystemExit, match=f"LEASE_PORTS: .*{message}"):
+        parse_lease_ports(text)

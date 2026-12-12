@@ -7,7 +7,7 @@ from .checker import note_host
 from .config import ALLOWED_PORTS, HANDSHAKE_TIMEOUT, MAX_CONNS
 from .errors import LeaseRefused
 from .routing import Attempt, connect_via_pool, sticky_key, tunnel
-from .state import stats
+from .state import leases, stats
 from .util import close, ip_literal
 
 
@@ -43,7 +43,16 @@ def split_hostport(s, default_port):
     return host, int(port)
 
 
-async def handle_http(first, cr, cw, require_auth=False):
+def lease_session(name):
+    """The session a lease port stands for right now, the same as the login "<name>" with the password
+    "egress=<current exit>"; None: the lease has no exit."""
+    lease = leases.get(name)
+    if lease is None or lease.state != "active" or not lease.egress:
+        return None
+    return sticky_key(name, f"egress={lease.egress}")
+
+
+async def handle_http(first, cr, cw, require_auth=False, lease=None):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
         head, rest = await read_head_with(first, cr)
     lines = head.decode("latin-1").split("\r\n")
@@ -81,11 +90,17 @@ async def handle_http(first, cr, cw, require_auth=False):
                        f"{'/'.join(map(str, sorted(ALLOWED_PORTS)))}")
             return
         note_host(host)
-        att = Attempt()
+        att = Attempt(lease_only=lease is not None)
+        if lease is not None:  # whatever login the client sent does not count
+            session = lease_session(lease)
         try:
             ur, uw, p = await connect_via_pool(host, port, session, att)
         except ConnectionError as e:
-            stats["requests_denied" if isinstance(e, LeaseRefused) else "requests_fail"] += 1
+            refused = isinstance(e, LeaseRefused)
+            stats["requests_denied" if refused else "requests_fail"] += 1
+            if refused and lease is not None:
+                stats["lease_port_refused"] += 1
+                e = f"lease {lease} has no exit"
             http_reply(cw, "502 Bad Gateway", f"proxy-pool: {e}")
             return
         try:
@@ -178,19 +193,26 @@ async def socks5_negotiate(cr, cw, require_auth=False):
     return host, port, session
 
 
-async def handle_socks5(cr, cw, require_auth=False):
+async def handle_socks5(cr, cw, require_auth=False, lease=None):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
         request = await socks5_negotiate(cr, cw, require_auth)
     if request is None:
         return
     host, port, session = request
     note_host(host)
-    att = Attempt()
+    att = Attempt(lease_only=lease is not None)
+    if lease is not None:  # whatever login the client sent does not count
+        session = lease_session(lease)
     try:
         ur, uw, p = await connect_via_pool(host, port, session, att)
     except ConnectionError as e:
-        stats["requests_denied" if isinstance(e, LeaseRefused) else "requests_fail"] += 1
-        cw.write(b"\x05\x04\x00\x01" + b"\x00" * 6)
+        refused = isinstance(e, LeaseRefused)
+        stats["requests_denied" if refused else "requests_fail"] += 1
+        code = 4  # host unreachable
+        if refused and lease is not None:
+            stats["lease_port_refused"] += 1
+            code = 1  # general failure
+        cw.write(bytes([5, code, 0, 1]) + bytes(6))
         return
     try:
         cw.write(b"\x05\x00\x00\x01" + b"\x00" * 6)
@@ -201,7 +223,7 @@ async def handle_socks5(cr, cw, require_auth=False):
         close(uw)
 
 
-async def handle_client(cr, cw, require_auth=False):
+async def handle_client(cr, cw, require_auth=False, lease=None):
     if stats["active_conns"] >= MAX_CONNS:
         close(cw)
         return
@@ -209,9 +231,9 @@ async def handle_client(cr, cw, require_auth=False):
     try:
         first = await asyncio.wait_for(cr.read(1), HANDSHAKE_TIMEOUT)
         if first == b"\x05":
-            await handle_socks5(cr, cw, require_auth)
+            await handle_socks5(cr, cw, require_auth, lease)
         elif first.isalpha():  # HTTP method; close anything else (SOCKS4, direct TLS, garbage)
-            await handle_http(first, cr, cw, require_auth)
+            await handle_http(first, cr, cw, require_auth, lease)
         try:
             await cw.drain()
         except Exception:
@@ -226,3 +248,12 @@ async def handle_client(cr, cw, require_auth=False):
 async def handle_client_auth(cr, cw):
     """handle_client of AUTH_PORT: a client that names no session is asked to log in."""
     await handle_client(cr, cw, require_auth=True)
+
+
+def lease_handler(name):
+    """The handle_client of a port of LEASE_PORTS: no login, everything goes through the exit of the lease `name`."""
+
+    async def handle(cr, cw):
+        await handle_client(cr, cw, lease=name)
+
+    return handle

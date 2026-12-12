@@ -95,3 +95,24 @@ METRICS_MAX_CONNECTIONS = env("METRICS_MAX_CONNECTIONS", 32)
 HTTP_REQUEST_DEADLINE = env("HTTP_REQUEST_DEADLINE", 10)
 # A second proxy port (HTTP and SOCKS5) that requires a login, for browsers: they send one only after a 407.
 AUTH_PORT = env("AUTH_PORT", 0)  # 0: off
+
+NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # lease names
+
+
+def parse_lease_ports(text):
+    """ "port=lease,port=lease" as {port: lease name}; a mistake stops the start."""
+    ports = {}
+    for item in filter(None, (x.strip() for x in text.split(","))):
+        number, _, name = (x.strip() for x in item.partition("="))
+        if not re.fullmatch(r"[0-9]{1,5}", number) or not 1 <= int(number) <= 65535:
+            raise SystemExit(f"LEASE_PORTS: {item!r}: expected port=lease with a port from 1 to 65535")
+        if not NAME_RE.fullmatch(name):
+            raise SystemExit(f"LEASE_PORTS: {item!r}: expected port=lease, a lease name is 1 to 64 of A-Za-z0-9._-")
+        if int(number) in ports:
+            raise SystemExit(f"LEASE_PORTS: port {int(number)} is listed twice")
+        ports[int(number)] = name
+    return ports
+
+
+# Proxy ports without a login, each bound to one lease: for clients that cannot authenticate to a proxy.
+LEASE_PORTS = parse_lease_ports(env("LEASE_PORTS", ""))  # empty: off
