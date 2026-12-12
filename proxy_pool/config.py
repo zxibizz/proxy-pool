@@ -61,6 +61,17 @@ RESERVE_MAX = env("RESERVE_MAX", 500)
 RESERVE_FAILS = env("RESERVE_FAILS", 6)
 RESERVE_TTL = env("RESERVE_TTL", 86400)
 RESERVE_MIN_PASSES = env("RESERVE_MIN_PASSES", 3)
+# Leases: managed sticky sessions whose exit is chosen by probing the client's own target (leases.py).
+LEASE_REPROBE_SECONDS = env("LEASE_REPROBE_SECONDS", 300)  # how often the current exit of every lease is probed
+LEASE_PROBE_TIMEOUT = env("LEASE_PROBE_TIMEOUT", 15.0)
+LEASE_CANDIDATES = env("LEASE_CANDIDATES", 8)  # proxies probed per selection, on top of the lease's upstreams
+LEASE_MIN_AGE = env("LEASE_MIN_AGE", 1800)  # a proxy qualifies after this many seconds in the pool
+LEASE_MIN_REL = env("LEASE_MIN_REL", 0.8)  # and with at least this reliability
+LEASE_LOSS_FAILS = env("LEASE_LOSS_FAILS", 2)  # failed probes in a row that lose the exit
+LEASE_TTL = env("LEASE_TTL", 3600)  # default lifetime of a lease not refreshed by its client
+LEASE_TTL_MAX = env("LEASE_TTL_MAX", 86400)
+MAX_SESSIONS = env("MAX_SESSIONS", 32)
+LEASE_MIN_SELECT_INTERVAL = env("LEASE_MIN_SELECT_INTERVAL", 60)  # per lease, between two selections
 # HTTPS only: a password, cookie or token must not go in clear text through a third-party proxy.
 ALLOWED_PORTS = {int(x) for x in env("ALLOWED_PORTS", "443").split(",") if x.strip()}
 

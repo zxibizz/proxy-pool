@@ -1,9 +1,13 @@
 import asyncio
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .config import UPSTREAM
 from .proxy import Proxy
+
+if TYPE_CHECKING:
+    from .leases import Lease
 
 
 STARTED = time.time()
@@ -18,6 +22,7 @@ domain_state: dict[str, tuple] = {}  # domain -> (certificate is genuine, when c
 confirming: dict[str, asyncio.Future] = {}
 fail_reasons: dict[str, int] = {}  # check failure reasons since the last recheck, for the log
 sticky: dict[str, tuple[str, float]] = {}
+leases: dict[str, "Lease"] = {}  # managed sticky sessions by name, see leases.py
 reserve: dict[str, Proxy] = {}  # removed from the pool but once good; rechecked first when the pool shrinks
 host_ttfb: dict[str, list] = {}  # domain -> [EWMA of the site's latency on top of the proxy's speed, last request time, count]
 pending_drops: list = []  # (proxy, upstream, its downs, its gen, time, suspend): tunnel drops awaiting an upstream probe
