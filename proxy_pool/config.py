@@ -72,6 +72,7 @@ LEASE_TTL = env("LEASE_TTL", 3600)  # default lifetime of a lease not refreshed 
 LEASE_TTL_MAX = env("LEASE_TTL_MAX", 86400)
 MAX_SESSIONS = env("MAX_SESSIONS", 32)
 LEASE_MIN_SELECT_INTERVAL = env("LEASE_MIN_SELECT_INTERVAL", 60)  # per lease, between two selections
+LEASE_MAX_PROBES_PER_MINUTE = env("LEASE_MAX_PROBES_PER_MINUTE", 120)  # all leases together; 0: no cap
 # HTTPS only: a password, cookie or token must not go in clear text through a third-party proxy.
 ALLOWED_PORTS = {int(x) for x in env("ALLOWED_PORTS", "443").split(",") if x.strip()}
 
@@ -84,7 +85,7 @@ TLS = ssl.create_default_context()
 CHECK = urllib.parse.urlsplit(CHECK_URL)
 # Management API for leases (api.py): its own port, every request needs the bearer token.
 API_PORT = env("API_PORT", 0)  # 0: off
-API_LISTEN = env("API_LISTEN", "")  # empty: all interfaces
+API_LISTEN = env("API_LISTEN", "")  # empty: all IPv4 interfaces; "::" for IPv6
 API_TOKEN = env("API_TOKEN", "")
 API_TOKEN_FILE = env("API_TOKEN_FILE", "")  # read at start; takes precedence over API_TOKEN
 API_MAX_BODY = env("API_MAX_BODY", 16384)

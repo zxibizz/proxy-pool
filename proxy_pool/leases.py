@@ -12,11 +12,11 @@ from . import probe as probe_mod
 from . import upstream as upstream_mod
 from .checker import is_banned
 from .config import (
-    LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MIN_AGE, LEASE_MIN_REL, LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT,
-    LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
+    LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
+    LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
 )
 from .proxy import Proxy
-from .state import background, leases, pool, reserve
+from .state import background, leases, pool, probe_times, reserve, stats
 from .upstream import Upstream, live_upstreams
 from .util import ip_literal, log
 
@@ -25,7 +25,12 @@ DAY = 86400
 TTL_MIN = 60
 LIMIT_REACHED = "max_switches_per_day reached"
 NO_EXIT = "no exit passed the probe"
+NO_BUDGET = "probe budget exhausted"
 _wake = None  # asyncio.Event of lease_loop: out-of-schedule recheck
+
+
+class SessionLimit(ValueError):
+    """There are already MAX_SESSIONS leases."""
 
 
 @dataclass(eq=False)
@@ -183,6 +188,28 @@ def _candidates(lease, avoid):
     return proxies[:LEASE_CANDIDATES] + ups
 
 
+def _budget_free_at():
+    """When LEASE_MAX_PROBES_PER_MINUTE allows the next probe; 0 if it does now."""
+    now = time.time()
+    while probe_times and not 0 <= now - probe_times[0] < 60:
+        probe_times.popleft()
+    if LEASE_MAX_PROBES_PER_MINUTE <= 0 or len(probe_times) < LEASE_MAX_PROBES_PER_MINUTE:
+        return 0
+    return probe_times[0] + 60
+
+
+def _grant(wanted):
+    """How many of `wanted` probes the cap for all leases allows now; the caller must make them. A sliding window."""
+    _budget_free_at()  # drops the probes older than a minute
+    granted = wanted
+    if LEASE_MAX_PROBES_PER_MINUTE > 0:
+        granted = max(0, min(wanted, LEASE_MAX_PROBES_PER_MINUTE - len(probe_times)))
+        probe_times.extend([time.time()] * granted)
+    stats["lease_probes"] += granted
+    stats["lease_probes_skipped"] += wanted - granted
+    return granted
+
+
 async def _probe(target, url):
     """The probe result, or None if the probe raised or did not answer in time."""
     task = asyncio.create_task(probe_mod.probe(target, url, LEASE_PROBE_TIMEOUT))
@@ -235,12 +262,19 @@ def _wait_left(lease):
 
 async def _select(lease, avoid=lambda target: False):
     """Probe the candidates in parallel: ((target, probe result), "") of the winner, or (None, why there is none).
-    The one place that enforces max_switches_per_day: once it is reached, only the previous exit is probed."""
+    The one place that enforces max_switches_per_day: once it is reached, only the previous exit is probed.
+    Short of probe budget, the previous exit and the preferred egress are probed first; (None, NO_BUDGET) means
+    nothing was probed, and the lease must stay as it is."""
     targets = _candidates(lease, avoid)
     limited = lease.exit_id is not None and _switches_today(lease) >= lease.max_switches_per_day
     if limited:
         targets = [t for t in targets if _exit_id(t) == lease.exit_id]
     if targets:
+        targets.sort(key=lambda t: (_exit_id(t) != lease.exit_id,
+                                    bool(lease.prefer_egress) and _exit_id(t) != lease.prefer_egress))
+        targets = targets[:_grant(len(targets))]
+        if not targets:
+            return None, NO_BUDGET
         lease.selected_at = time.time()
     seen = [(t.egress, getattr(t, "egress_flip", 0.0)) for t in targets]
     results = await asyncio.gather(*(_probe(t, lease.probe_url) for t in targets))
@@ -289,6 +323,9 @@ def _assign(lease, chosen, reason="", state="unavailable"):
 async def _reselect(lease):
     """The selection a put asks for. A working exit is kept if it reaches the new target."""
     if lease.state == "active" and _loss(lease) is None:
+        if not _grant(1):
+            lease.reason = NO_BUDGET
+            return
         lease.selected_at = time.time()
         result = await _probe(lease.target, lease.probe_url)
         if _loss(lease) is None and result is not None and result.ok:
@@ -298,6 +335,8 @@ async def _reselect(lease):
     chosen, why = await _select(lease)
     if chosen:
         _assign(lease, chosen)
+    elif why == NO_BUDGET:
+        lease.reason = why  # nothing was probed: the lease stays as it is
     elif why == LIMIT_REACHED:
         _assign(lease, None, why, "lost")
     elif lease.state == "active" and _loss(lease) is None:
@@ -323,7 +362,7 @@ async def put(name, params):
     if lease is None:
         _expire()
         if len(leases) >= MAX_SESSIONS:
-            raise ValueError(f"too many sessions (MAX_SESSIONS={MAX_SESSIONS})")
+            raise SessionLimit(f"too many sessions (MAX_SESSIONS={MAX_SESSIONS})")
         lease = leases[name] = Lease(name=name, **params)
     lease.expires = time.time() + params["ttl"]
     async with lease.lock:
@@ -383,7 +422,7 @@ async def slow(name):
         label, egress = _label(lease.target), lease.egress
         chosen, why = await _select(lease, lambda t: _label(t) == label or bool(egress) and t.egress == egress)
         if chosen is None:  # a slow exit is still better than none
-            why = why if why == LIMIT_REACHED else "no other exit passed the probe"
+            why = why if why in (LIMIT_REACHED, NO_BUDGET) else "no other exit passed the probe"
             return _reply(lease, f"not switched: {why}")
         _assign(lease, chosen, "switched: the client reported a slow exit")
         return _reply(lease)
@@ -418,6 +457,9 @@ async def _switch(lease, why, label):
     chosen, failure = await _select(lease, lambda t: _label(t) == label)
     if chosen:
         _assign(lease, chosen, f"switched: {why}")
+    elif failure == NO_BUDGET:
+        lease.retry = (why, label)
+        lease.reason = f"{why}; switch deferred: {failure}"
     else:
         _assign(lease, None, f"{why}; {failure}", "lost" if failure == LIMIT_REACHED else "unavailable")
 
@@ -442,6 +484,8 @@ async def _recheck(lease):
             return
         why = _loss(lease)
         if why is None:
+            if not _grant(1):
+                return  # skipped, not failed
             # A new probe_url no exit has passed yet must not cost the lease its exit: check by the one it was chosen by
             result = await _probe(lease.target, lease.selected_url)
             why = _loss(lease)  # the pool may have changed during the probe
@@ -457,8 +501,10 @@ async def _recheck(lease):
 
 
 def _retry_at(lease):
-    """When the switch deferred by the selection rate limit is due, or None."""
-    return lease.selected_at + LEASE_MIN_SELECT_INTERVAL if lease.retry and lease.on_loss == "switch" else None
+    """When the switch deferred by the selection rate limit or the probe budget is due, or None."""
+    if not (lease.retry and lease.on_loss == "switch"):
+        return None
+    return max(lease.selected_at + LEASE_MIN_SELECT_INTERVAL, _budget_free_at())
 
 
 async def recheck_leases(due_only=False):

@@ -842,3 +842,96 @@ def test_bad_params(probe, params):
 def test_params_must_be_an_object(probe):
     with pytest.raises(ValueError):
         leases.parse_params([URL])
+
+
+@pytest.fixture
+def budget(monkeypatch):
+    def limit(n):
+        monkeypatch.setattr(leases, "LEASE_MAX_PROBES_PER_MINUTE", n)
+
+    return limit
+
+
+def test_probe_budget_skips_rechecks_without_losing_the_exit(probe, clock, old_proxy, budget):
+    proxy = old_proxy()
+    budget(1)
+    put()
+    probe.answers[proxy] = None
+    for _ in range(leases.LEASE_LOSS_FAILS + 1):
+        recheck()
+    lease = state.leases["s"]
+    assert (lease.state, lease.target, lease.fails, len(probe.calls)) == ("active", proxy, 0, 1)
+    assert state.stats["lease_probes"] == 1
+    assert state.stats["lease_probes_skipped"] == leases.LEASE_LOSS_FAILS + 1
+    clock.now += 60
+    recheck()
+    assert (len(probe.calls), lease.fails) == (2, 1)
+
+
+def test_probe_budget_probes_the_previous_exit_then_the_preferred_first(
+        probe, clock, old_proxy, make_upstream, budget):
+    preferred, previous = old_proxy(score=2.0), make_upstream()
+    old_proxy(score=0.1)
+    put(upstreams=[previous.name])
+    lease = state.leases["s"]
+    lease.exit_id, lease.prefer_egress = previous.egress, preferred.egress
+    lease.state, lease.target = "unavailable", None
+    for allowed, expected in ((1, [previous]), (2, [previous, preferred])):
+        clock.now += 60
+        probe.calls.clear()
+        budget(allowed)
+        asyncio.run(leases._select(lease))
+        assert probe.calls == expected
+
+
+def test_probe_budget_exhausted_leaves_a_new_lease_as_it_is(probe, clock, old_proxy, budget):
+    old_proxy()
+    budget(1)
+    put("first")
+    view = put()
+    assert (view["state"], view["reason"]) == ("unavailable", "probe budget exhausted")
+    assert state.leases["s"].selected_at == 0 and len(probe.calls) == 1
+    clock.now += 60
+    assert put()["state"] == "active"  # nothing was selected, so no selection interval to wait for
+
+
+def test_probe_budget_exhausted_keeps_the_exit_on_put_and_slow(probe, clock, old_proxy, budget):
+    proxy = old_proxy()
+    old_proxy()
+    budget(2)
+    put(min_switch_seconds=0)
+    clock.now += leases.LEASE_MIN_SELECT_INTERVAL
+    budget(1)
+    state.probe_times.append(clock.now)
+    view = put(probe_url=URL + "2", min_switch_seconds=0)
+    assert (view["state"], view["reason"], target()) == ("active", "probe budget exhausted", proxy)
+    assert state.leases["s"].selected_url == URL
+    assert slow()["reason"] == "not switched: probe budget exhausted"
+    assert target() is proxy and len(probe.calls) == 2
+
+
+def test_probe_budget_defers_the_switch_after_a_loss(probe, clock, old_proxy, budget):
+    proxy, spare = old_proxy(score=0.1), old_proxy(score=5.0)
+    probe.answers[spare] = 2.0
+    budget(2)
+    put(on_loss="switch")
+    lease = state.leases["s"]
+    clock.now += leases.LEASE_MIN_SELECT_INTERVAL
+    state.probe_times.extend([clock.now - 10] * 2)
+    del state.pool[proxy.key]
+    recheck()
+    assert (lease.state, lease.target) == ("lost", None)
+    assert lease.reason == "proxy left the pool; switch deferred: probe budget exhausted"
+    assert leases._retry_at(lease) == clock.now + 50  # not at once: the lease loop must not spin
+    clock.now += 50
+    asyncio.run(leases.recheck_leases(due_only=True))
+    assert (lease.state, lease.target) == ("active", spare)
+
+
+def test_no_probe_cap(probe, clock, old_proxy, budget):
+    old_proxy()
+    budget(0)
+    put()
+    for _ in range(5):
+        recheck()
+    assert len(probe.calls) == 6 and not state.probe_times

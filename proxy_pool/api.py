@@ -127,9 +127,10 @@ class Api(Handler):
             result = asyncio.run_coroutine_threadsafe(coro, state.LOOP).result(LOOP_TIMEOUT)
         except TimeoutError:
             self.reply(503, {"error": "timed out, try again later"})
+        except leases.SessionLimit as e:
+            self.reply(409, {"error": str(e)})
         except ValueError as e:
-            # leases raises ValueError for the session limit too; only the text tells them apart
-            self.reply(409 if str(e).startswith("too many sessions") else 400, {"error": str(e)})
+            self.reply(400, {"error": str(e)})
         except Exception as e:
             log(f"api error: {e!r}")
             self.reply(500, {"error": "internal error"})

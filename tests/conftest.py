@@ -5,6 +5,7 @@ import copy
 import itertools
 import os
 import time
+from collections import deque
 
 import pytest
 
@@ -12,7 +13,7 @@ import pytest
 for _name in (
     "UPSTREAMS", "UPSTREAM", "ALLOWED_PORTS", "PICK_TOP_MIN", "PICK_TOP_SHARE", "FAILS_TO_SUSPEND", "DROP_BURST",
     "DIAL_ATTEMPTS", "CHECK_URL", "CHECK_EXPECT", "MAX_LATENCY", "RECHECK_DROP", "RESERVE_FAILS", "RESERVE_MAX",
-    "RESERVE_TTL", "REL_ALPHA", "MAX_CONNS",
+    "RESERVE_TTL", "REL_ALPHA", "MAX_CONNS", "LEASE_MAX_PROBES_PER_MINUTE",
 ):
     os.environ.pop(_name, None)
 
@@ -22,7 +23,7 @@ from proxy_pool.proxy import Proxy  # noqa: E402
 _INITIAL_STATE = {
     name: copy.deepcopy(value)
     for name, value in vars(state).items()
-    if not name.startswith("__") and isinstance(value, (dict, list, set))
+    if not name.startswith("__") and isinstance(value, (dict, list, set, deque))
 }
 
 
@@ -30,7 +31,7 @@ def _reset_state():
     for name, initial in _INITIAL_STATE.items():
         current = getattr(state, name)
         current.clear()
-        if isinstance(current, list):
+        if isinstance(current, (list, deque)):
             current.extend(copy.deepcopy(initial))
         else:
             current.update(copy.deepcopy(initial))

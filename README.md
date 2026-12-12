@@ -293,7 +293,7 @@ Leases live in memory and do not survive a restart.
 
 ### Probes
 
-A probe is an anonymous `GET` of `probe_url` through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check.
+A probe is an anonymous `GET` of `probe_url` through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
 
 `probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
 
@@ -427,6 +427,7 @@ Everything is set through environment variables. Durations are in seconds.
 | `LEASE_MIN_REL` | `0.8` | Reliability a proxy needs to qualify (0 to 1) |
 | `LEASE_LOSS_FAILS` | `2` | Failed probes in a row that lose the exit |
 | `LEASE_MIN_SELECT_INTERVAL` | `60` | Minimum pause between two selections for one lease |
+| `LEASE_MAX_PROBES_PER_MINUTE` | `120` | Probes of all leases together in any 60 seconds. `0`: no cap |
 
 ## Endpoints
 

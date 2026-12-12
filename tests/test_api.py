@@ -150,7 +150,8 @@ def test_bad_json(request_api, fake, body):
 
 @pytest.mark.parametrize("error, code, text", [
     (ValueError("probe_url is required"), 400, "probe_url is required"),
-    (ValueError("too many sessions (MAX_SESSIONS=32)"), 409, "too many sessions (MAX_SESSIONS=32)"),
+    (leases.SessionLimit("too many sessions (MAX_SESSIONS=32)"), 409, "too many sessions (MAX_SESSIONS=32)"),
+    (ValueError("too many sessions is only a text here"), 400, "too many sessions is only a text here"),
     (RuntimeError("secret detail"), 500, "internal error"),
 ])
 def test_lease_errors(request_api, fake, error, code, text):
@@ -159,7 +160,7 @@ def test_lease_errors(request_api, fake, error, code, text):
 
 
 def test_real_session_limit(request_api, monkeypatch):
-    """The text that tells the limit from bad parameters is the one leases really raises."""
+    """leases really raises the type that the API turns into 409."""
     monkeypatch.setattr(leases, "MAX_SESSIONS", 0)
     monkeypatch.setattr(leases, "parse_params", lambda params: params)
     assert request_api("PUT", "/sessions/one", "{}", JSON)[0] == 409

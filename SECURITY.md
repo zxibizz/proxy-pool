@@ -10,6 +10,10 @@ Please report vulnerabilities privately through [GitHub Security Advisories](htt
 - TLS runs end to end between your client and the site; the pool never terminates client TLS. Clients must verify certificates.
 - Detection of certificate forgers is best effort: a proxy that intercepts selectively can pass checks.
 - Neither the proxy port nor the status port has authentication. A sticky session name is a label, not a credential. Expose both only to trusted clients.
+- `AUTH_PORT` does not authenticate anyone: it makes a client send a login, and any name is accepted. Expose it like the proxy port.
+- The status port shows lease names and their exits (`/status`, `/metrics`).
+- The lease API (off unless `API_PORT` is set) requires a bearer token and speaks plain HTTP: do not publish its port. Whoever holds the token can make the pool probe `https` URLs through third-party proxies and upstreams, and change or delete leases.
+- The API and status ports limit the connections served at once (`API_MAX_CONNECTIONS`, `METRICS_MAX_CONNECTIONS`) and the time to send a request (`HTTP_REQUEST_DEADLINE`). Leases are limited in number (`MAX_SESSIONS`), and their probes per minute (`LEASE_MAX_PROBES_PER_MINUTE`).
 - Without `UPSTREAMS`, the public proxies see your IP address. The pool is not an anonymity tool.
 - With the default `TLS_CHECK_RECENT`, your clients' most frequent domains are also used to check pooled proxies.
 

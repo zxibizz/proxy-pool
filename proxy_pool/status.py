@@ -90,6 +90,8 @@ def metrics_text():
         g("proxy_pool_lease_generation", x.generation, f'{{name="{x.name}"}}')
     g("proxy_pool_lease_requests_total", stats["lease_requests"], kind="counter")
     g("proxy_pool_lease_refused_total", stats["lease_refused"], kind="counter")
+    g("proxy_pool_lease_probes_total", stats["lease_probes"], kind="counter")
+    g("proxy_pool_lease_probes_skipped_total", stats["lease_probes_skipped"], kind="counter")
     srcs = sorted(list(source_ok.items()))
     for name, ok in srcs:
         g("proxy_pool_source_up", ok, f'{{source="{name}"}}')
