@@ -3,7 +3,6 @@ import dataclasses
 import json
 import re
 import time
-from http.server import BaseHTTPRequestHandler
 
 from . import leases, state
 from .checker import client_hosts
@@ -12,6 +11,7 @@ from .config import (
     PICK_TOP_MIN, PICK_TOP_SHARE, PROXY_ADDRESS, READY_MIN, RECHECK_SECONDS, REFRESH_SECONDS, RESERVE_BELOW,
     TLS, TLS_CHECK_HOSTS, UI_FILE, UPSTREAM,
 )
+from .httpserver import Handler
 from .pool import alive
 from .routing import Attempt, connect_via_pool, top_keys
 from .state import STARTED, TEST_LOCK, banned, pool, reserve, source_count, source_ok, stats, sticky
@@ -184,7 +184,7 @@ def load_ui():
 UI = load_ui()
 
 
-class Status(BaseHTTPRequestHandler):
+class Status(Handler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/metrics":

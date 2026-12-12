@@ -7,10 +7,10 @@ import hmac
 import json
 import time
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import leases, state
-from .config import API_MAX_BODY, API_TOKEN, API_TOKEN_FILE
+from .config import API_MAX_BODY, API_MAX_CONNECTIONS, API_TOKEN, API_TOKEN_FILE
+from .httpserver import Handler, Server
 from .util import log
 
 LOOP_TIMEOUT = 30  # seconds a request waits for the asyncio loop
@@ -49,9 +49,7 @@ def _printable(text):
     return text[:200].encode("unicode_escape").decode("ascii")
 
 
-class Api(BaseHTTPRequestHandler):
-    timeout = 10  # of the client socket
-
+class Api(Handler):
     def __getattr__(self, name):
         # Every method goes through handle_api, so none is answered without the token
         if name.startswith("do_"):
@@ -166,6 +164,6 @@ class Api(BaseHTTPRequestHandler):
 
 
 def make_server(address, port, token):
-    server = ThreadingHTTPServer((address, port), Api)
+    server = Server((address, port), Api, API_MAX_CONNECTIONS)
     server.token = token.encode()
     return server

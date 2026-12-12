@@ -88,3 +88,7 @@ API_LISTEN = env("API_LISTEN", "")  # empty: all interfaces
 API_TOKEN = env("API_TOKEN", "")
 API_TOKEN_FILE = env("API_TOKEN_FILE", "")  # read at start; takes precedence over API_TOKEN
 API_MAX_BODY = env("API_MAX_BODY", 16384)
+# Both HTTP servers (httpserver.py): connections served at once and seconds to receive a whole request.
+API_MAX_CONNECTIONS = env("API_MAX_CONNECTIONS", 16)
+METRICS_MAX_CONNECTIONS = env("METRICS_MAX_CONNECTIONS", 32)
+HTTP_REQUEST_DEADLINE = env("HTTP_REQUEST_DEADLINE", 10)
