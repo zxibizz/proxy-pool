@@ -1,6 +1,6 @@
 """Leases: managed sticky sessions. A client names its target (probe_url); the pool picks an exit that reaches it and
-keeps that exit until it is lost, or until the client reports it slow. Exits change rarely on purpose: the target may
-tie an account to the IP address it sees."""
+keeps that exit until it is lost, until the client reports it slow, or until a new target of the client is out of its
+reach. Exits change rarely on purpose: the target may tie an account to the IP address it sees."""
 
 import asyncio
 import math
@@ -22,6 +22,8 @@ from .util import ip_literal, log
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 DAY = 86400
 TTL_MIN = 60
+LIMIT_REACHED = "max_switches_per_day reached"
+NO_EXIT = "no exit passed the probe"
 _wake = None  # asyncio.Event of lease_loop: out-of-schedule recheck
 
 
@@ -38,7 +40,7 @@ class Lease:
     ttl: int = LEASE_TTL
 
     target: Proxy | Upstream | None = None
-    state: str = "unavailable"  # "active", "lost" or "unavailable"
+    state: str = "unavailable"  # "active", "lost" or "unavailable"; "deleted" in a reply to a request that outlived it
     generation: int = 0  # +1 on every change of exit
     since: float = 0.0  # when the current exit was first taken
     latency: float | None = None
@@ -52,6 +54,8 @@ class Lease:
     chosen_at: float = 0.0
     selected_at: float = 0.0  # last selection, successful or not
     selected_url: str = ""  # probe_url the exit was last chosen for
+    urgent: bool = False  # to be rechecked out of schedule
+    kicked_at: float = 0.0  # when route() last asked for that
     retry: tuple | None = None  # (why, label of the lost target): a switch deferred by the selection rate limit
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -156,6 +160,11 @@ def _expire():
         del leases[name]
 
 
+def _exit_id(target, result=None):
+    """What the site tells exits apart by: the egress IP, or the target itself while that is unknown."""
+    return target.egress or (result.egress if result else "") or _label(target)
+
+
 def _candidates(lease, avoid):
     now = time.time()
     found = {p.key: p for p in pool.values() if p.ok}
@@ -164,7 +173,9 @@ def _candidates(lease, avoid):
     proxies = [p for p in found.values()
                if p.egress and now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL
                and p.egress_flip < now - DAY and not avoid(p)]
-    proxies.sort(key=lambda p: (bool(lease.prefer_egress) and p.egress != lease.prefer_egress, p.score))
+    # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off
+    proxies.sort(key=lambda p: (p.egress != lease.exit_id,
+                                bool(lease.prefer_egress) and p.egress != lease.prefer_egress, p.score))
     ups = [u for u in live_upstreams()
            if (u.name in lease.upstreams or u.spec in lease.upstreams) and not avoid(u)]
     return proxies[:LEASE_CANDIDATES] + ups
@@ -189,10 +200,31 @@ def _probe_done(task):
         log(f"lease probe error: {task.exception().__class__.__name__}")
 
 
-def _still_there(target):
+def _current(target):
+    """The target as the pool or the upstream list has it now, None if it is gone or down."""
     if isinstance(target, Upstream):
-        return target.up
-    return target.key in pool or target.key in reserve
+        return target if target.up else None
+    return pool.get(target.key) or reserve.get(target.key)
+
+
+def _usable(proxy):
+    return proxy.ok or proxy.key in reserve
+
+
+def _still_there(target, egress, egress_flip):
+    """Whether a probed target can still be taken: present, in rotation, and with the address it was probed with."""
+    current = _current(target)
+    if current is None or current.egress != egress:
+        return False
+    return isinstance(current, Upstream) or (_usable(current) and current.egress_flip == egress_flip)
+
+
+def _moved(lease, current):
+    """Whether the current exit no longer has the address it was chosen with."""
+    changed = bool(current.egress) and current.egress != lease.egress
+    if isinstance(current, Upstream):
+        return changed and bool(lease.egress)
+    return changed or current.egress_flip > lease.chosen_at
 
 
 def _wait_left(lease):
@@ -200,35 +232,46 @@ def _wait_left(lease):
 
 
 async def _select(lease, avoid=lambda target: False):
-    """Probe the candidates in parallel. (target, probe result) of the winner, or None if nothing passed."""
-    lease.selected_at = time.time()
+    """Probe the candidates in parallel: ((target, probe result), "") of the winner, or (None, why there is none).
+    The one place that enforces max_switches_per_day: once it is reached, only the previous exit is probed."""
     targets = _candidates(lease, avoid)
+    limited = lease.exit_id is not None and _switches_today(lease) >= lease.max_switches_per_day
+    if limited:
+        targets = [t for t in targets if _exit_id(t) == lease.exit_id]
+    if targets:
+        lease.selected_at = time.time()
+    seen = [(t.egress, getattr(t, "egress_flip", 0.0)) for t in targets]
     results = await asyncio.gather(*(_probe(t, lease.probe_url) for t in targets))
-    # A target may have gone while being probed (the probe bans a proxy that substitutes certificates)
-    ok = [(t, r) for t, r in zip(targets, results) if r is not None and r.ok and _still_there(t)]
-    # Keeping the address an account already knows matters more than speed: the preferred egress wins if it passed
-    preferred = [(t, r) for t, r in ok if lease.prefer_egress and (t.egress or r.egress) == lease.prefer_egress]
-    if preferred:
-        return min(preferred, key=lambda x: x[1].latency)
+    # A target may have gone or moved while being probed (the probe bans a proxy that substitutes certificates)
+    ok = [(t, r) for t, r, was in zip(targets, results, seen) if r is not None and r.ok and _still_there(t, *was)]
+    # Keeping the address an account already knows matters more than speed: the previous exit wins if it passed,
+    # then the preferred egress
+    for wanted in (lease.exit_id, lease.prefer_egress):
+        same = [x for x in ok if wanted and _exit_id(*x) == wanted]
+        if same:
+            return min(same, key=lambda x: x[1].latency), ""
     proxy = min((x for x in ok if not isinstance(x[0], Upstream)), key=lambda x: x[1].latency, default=None)
     up = min((x for x in ok if isinstance(x[0], Upstream)), key=lambda x: x[1].latency, default=None)
     if up and (proxy is None or up[1].latency <= proxy[1].latency + lease.prefer_upstream_margin):
-        return up
-    return proxy
+        return up, ""
+    if proxy:
+        return proxy, ""
+    return None, LIMIT_REACHED if limited else NO_EXIT
 
 
-def _assign(lease, chosen, reason=""):
+def _assign(lease, chosen, reason="", state="unavailable"):
+    """Take the chosen exit, or leave the lease without one in `state`."""
     lease.retry = None
     lease.fails = 0
     lease.reason = reason
     lease.selected_url = lease.probe_url
     if chosen is None:
-        lease.target, lease.state, lease.latency, lease.colo = None, "unavailable", None, None
+        lease.target, lease.state, lease.latency, lease.colo = None, state, None, None
         return
     target, result = chosen
     now = time.time()
     lease.egress = target.egress or result.egress or ""
-    exit_id = lease.egress or _label(target)
+    exit_id = _exit_id(target, result)
     if exit_id != lease.exit_id:  # another proxy with the same egress IP is the same exit for the site
         if lease.exit_id is not None:
             lease.switches.append(now)
@@ -239,6 +282,34 @@ def _assign(lease, chosen, reason=""):
     lease.latency, lease.colo = result.latency, result.colo
     lease.chosen_at = now
     log(f"lease {lease.name}: exit {lease.egress or '?'} via {_label(target)}")
+
+
+async def _reselect(lease):
+    """The selection a put asks for. A working exit is kept if it reaches the new target."""
+    if lease.state == "active" and _loss(lease) is None:
+        lease.selected_at = time.time()
+        result = await _probe(lease.target, lease.probe_url)
+        if _loss(lease) is None and result is not None and result.ok:
+            lease.latency, lease.colo, lease.fails = result.latency, result.colo, 0
+            lease.selected_url, lease.reason = lease.probe_url, ""
+            return
+    chosen, why = await _select(lease)
+    if chosen:
+        _assign(lease, chosen)
+    elif why == LIMIT_REACHED:
+        _assign(lease, None, why, "lost")
+    elif lease.state == "active" and _loss(lease) is None:
+        lease.reason = why  # better the old exit than none; selected_url stays, so the next put tries again
+    else:
+        _assign(lease, None, why)
+
+
+def _reply(lease, reason=None):
+    """view() for a request that waited: the lease may have been deleted meanwhile."""
+    if leases.get(lease.name) is not lease:
+        lease.target, lease.state = None, "deleted"
+        return view(lease, "the lease was deleted")
+    return view(lease, reason)
 
 
 async def put(name, params):
@@ -254,15 +325,16 @@ async def put(name, params):
         lease = leases[name] = Lease(name=name, **params)
     lease.expires = time.time() + params["ttl"]
     async with lease.lock:
+        if leases.get(name) is not lease:
+            return _reply(lease)
         for key, value in params.items():
             setattr(lease, key, value)
         if lease.state != "active" or lease.probe_url != lease.selected_url:
             left = _wait_left(lease)
             if left > 0:
-                return view(lease, f"selection rate limited, retry in {math.ceil(left)} s")
-            chosen = await _select(lease)
-            _assign(lease, chosen, "" if chosen else "no exit passed the probe")
-        return view(lease)
+                return _reply(lease, f"selection rate limited, retry in {math.ceil(left)} s")
+            await _reselect(lease)
+        return _reply(lease)
 
 
 def get(name):
@@ -289,8 +361,6 @@ def _slow_refusal(lease):
     left = lease.since + lease.min_switch_seconds - time.time()
     if left > 0:
         return f"not switched: min_switch_seconds, {math.ceil(left)} s left"
-    if _switches_today(lease) >= lease.max_switches_per_day:
-        return "not switched: max_switches_per_day reached"
     left = _wait_left(lease)
     if left > 0:
         return f"not switched: selection rate limited, retry in {math.ceil(left)} s"
@@ -303,15 +373,18 @@ async def slow(name):
     if lease is None:
         return None
     async with lease.lock:
+        if leases.get(name) is not lease:
+            return _reply(lease)
         refusal = _slow_refusal(lease)
         if refusal:
             return view(lease, refusal)
         label, egress = _label(lease.target), lease.egress
-        chosen = await _select(lease, lambda t: _label(t) == label or bool(egress) and t.egress == egress)
+        chosen, why = await _select(lease, lambda t: _label(t) == label or bool(egress) and t.egress == egress)
         if chosen is None:  # a slow exit is still better than none
-            return view(lease, "not switched: no other exit passed the probe")
+            why = why if why == LIMIT_REACHED else "no other exit passed the probe"
+            return _reply(lease, f"not switched: {why}")
         _assign(lease, chosen, "switched: the client reported a slow exit")
-        return view(lease)
+        return _reply(lease)
 
 
 def _loss(lease):
@@ -320,32 +393,29 @@ def _loss(lease):
     if isinstance(target, Upstream):
         if not target.up:
             return "upstream is down"
-        if target.egress and lease.egress and target.egress != lease.egress:
+        if _moved(lease, target):
             # Not a loss: the same upstream, but the client must learn the new address
             lease.egress = lease.exit_id = target.egress
             lease.generation += 1
         return None
-    current = pool.get(target.key) or reserve.get(target.key)
+    current = _current(target)
     if current is None:
         return "proxy left the pool"
     lease.target = current
-    if current.egress_flip > lease.chosen_at or (current.egress and current.egress != lease.egress):
-        return "proxy changed its egress IP"
-    return None
+    return "proxy changed its egress IP" if _moved(lease, current) else None
 
 
 async def _switch(lease, why, label):
     """Replace a lost exit, or remember to do it once the selection rate limit allows."""
-    if _switches_today(lease) >= lease.max_switches_per_day:
-        lease.retry = None
-        lease.reason = f"{why}; max_switches_per_day reached"
-        return
     if _wait_left(lease) > 0:
         lease.retry = (why, label)
         lease.reason = f"{why}; switch deferred by the selection rate limit"
         return
-    chosen = await _select(lease, lambda t: _label(t) == label)
-    _assign(lease, chosen, f"switched: {why}" if chosen else f"{why}; no exit passed the probe")
+    chosen, failure = await _select(lease, lambda t: _label(t) == label)
+    if chosen:
+        _assign(lease, chosen, f"switched: {why}")
+    else:
+        _assign(lease, None, f"{why}; {failure}", "lost" if failure == LIMIT_REACHED else "unavailable")
 
 
 async def _lose(lease, why):
@@ -381,18 +451,30 @@ async def _recheck(lease):
             await _lose(lease, why)
 
 
-async def recheck_leases():
-    """One round: drop the expired leases, probe the exit of every active one."""
+def _retry_at(lease):
+    """When the switch deferred by the selection rate limit is due, or None."""
+    return lease.selected_at + LEASE_MIN_SELECT_INTERVAL if lease.retry and lease.on_loss == "switch" else None
+
+
+async def recheck_leases(due_only=False):
+    """One round: drop the expired leases, probe the exit of every active one. With due_only, take just the leases
+    marked by kick() and those whose deferred switch is due."""
     _expire()
-    current = list(leases.values())
+    now = time.time()
+    current = [x for x in leases.values()
+               if not due_only or x.urgent or (_retry_at(x) is not None and _retry_at(x) <= now)]
+    for lease in current:
+        lease.urgent = False
     results = await asyncio.gather(*(_recheck(x) for x in current), return_exceptions=True)
     for lease, result in zip(current, results):
         if isinstance(result, Exception):
             log(f"lease {lease.name}: recheck error: {result!r}")
 
 
-def kick():
-    """Recheck the leases now instead of waiting for the next round."""
+def kick(lease=None):
+    """Recheck one lease, or all of them, now instead of waiting for the next round."""
+    for x in [lease] if lease else leases.values():
+        x.urgent = True
     if _wake is not None:
         _wake.set()
 
@@ -400,24 +482,36 @@ def kick():
 async def lease_loop():
     global _wake
     _wake = asyncio.Event()
+    next_round = time.time() + LEASE_REPROBE_SECONDS
     while True:
+        due = min([next_round] + [t for t in map(_retry_at, leases.values()) if t is not None])
         try:
-            await asyncio.wait_for(_wake.wait(), LEASE_REPROBE_SECONDS)
+            await asyncio.wait_for(_wake.wait(), max(due - time.time(), 0.01))
         except TimeoutError:
             pass
         _wake.clear()
         try:
-            await recheck_leases()
+            full = time.time() >= next_round
+            if full:
+                next_round = time.time() + LEASE_REPROBE_SECONDS
+            await recheck_leases(due_only=not full)
         except Exception as e:
             log(f"lease loop error: {e!r}")
 
 
 def route(name):
-    """For request routing: ("none", None) without a lease, ("refuse", None) for a lease without an exit,
-    else ("proxy", Proxy) or ("upstream", Upstream). Read-only."""
+    """For request routing: ("none", None) without a lease, ("refuse", None) for a lease without a usable exit,
+    else ("proxy", Proxy) or ("upstream", Upstream). Never switches: an exit that no longer looks like the chosen one
+    is refused and left to lease_loop."""
     lease = leases.get(name)
     if lease is None or lease.expires <= time.time():
         return "none", None
     if lease.state != "active" or lease.target is None:
         return "refuse", None
-    return _via(lease.target), lease.target
+    current = _current(lease.target)
+    if current is None or _moved(lease, current) or not (isinstance(current, Upstream) or _usable(current)):
+        if time.time() - lease.kicked_at >= LEASE_MIN_SELECT_INTERVAL:  # not on every refused request
+            lease.kicked_at = time.time()
+            kick(lease)
+        return "refuse", None
+    return _via(current), current

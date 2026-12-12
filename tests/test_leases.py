@@ -13,14 +13,21 @@ URL = "https://target.example/ping"
 
 
 class Probe:
-    """Answers by target: latency (ok), None (failed) or an exception to raise. Records the probed targets."""
+    """Answers by target: latency (ok), None (failed) or an exception to raise. Records the probed targets.
+    `during` runs while a target is being probed; an unset `gate` holds every probe."""
 
     def __init__(self):
         self.answers = {}
         self.calls = []
+        self.during = None
+        self.gate = None
 
     async def __call__(self, target, url, timeout):
         self.calls.append(target)
+        if self.during:
+            self.during(target)
+        if self.gate:
+            await self.gate.wait()
         answer = self.answers.get(target, 1.0)
         if isinstance(answer, Exception):
             raise answer
@@ -205,18 +212,295 @@ def test_put_again_keeps_exit_and_extends(probe, clock, old_proxy):
     assert state.leases["s"].max_switches_per_day == 1
 
 
-def test_put_new_probe_url_selects_again(probe, clock, old_proxy):
+OTHER = "https://target.example/other"
+
+
+def test_put_new_probe_url_keeps_an_exit_that_reaches_it(probe, clock, old_proxy):
     a, b = old_proxy(), old_proxy()
     probe.answers = {a: 0.5}
-    put()
+    first = put()
     probe.answers = {b: 0.5, a: 2.0}
-    other = "https://target.example/other"
-    assert "rate limited" in put(probe_url=other)["reason"]
-    assert target() is a
+    assert "rate limited" in put(probe_url=OTHER)["reason"]
     clock.now += 60
-    view = put(probe_url=other)  # the deferred selection still happens
+    probe.calls.clear()
+    view = put(probe_url=OTHER)
+    assert probe.calls == [a] and target() is a
+    assert (view["generation"], view["switches_today"], view["since"]) == (1, 0, first["since"])
+    assert (view["latency"], view["reason"]) == (2.0, "")
+    probe.calls.clear()
+    clock.now += 60
+    put(probe_url=OTHER)
+    assert not probe.calls  # the new target is accepted, nothing to repeat
+
+
+def test_put_new_probe_url_out_of_reach_switches(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put()
+    probe.answers = {a: None}
+    clock.now += 60
+    view = put(probe_url=OTHER)
     assert target() is b
     assert (view["generation"], view["switches_today"], view["since"]) == (2, 1, clock.now)
+
+
+def test_put_new_probe_url_cannot_exceed_the_switch_limit(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put(max_switches_per_day=0)
+    probe.answers = {a: None}
+    clock.now += 60
+    probe.calls.clear()
+    view = put(probe_url=OTHER, max_switches_per_day=0)
+    assert (view["state"], view["exit"], view["generation"]) == ("lost", None, 1)
+    assert "max_switches_per_day" in view["reason"] and b not in probe.calls
+    assert leases.route("s") == ("refuse", None)
+
+
+def test_put_new_probe_url_keeps_a_living_exit_when_nothing_passes(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put()
+    probe.answers = {a: None, b: None}
+    clock.now += 60
+    view = put(probe_url=OTHER)
+    assert (view["state"], view["exit"], view["generation"]) == ("active", a.egress, 1)
+    assert view["reason"] == "no exit passed the probe" and leases.route("s") == ("proxy", a)
+    probe.answers = {}
+    clock.now += 60
+    assert put(probe_url=OTHER)["reason"] == "" and target() is a  # tried again
+
+
+def test_put_new_probe_url_on_an_exit_lost_during_the_selection(probe, clock, old_proxy):
+    a = old_proxy()
+    put()
+    probe.answers = {a: None}
+    probe.during = lambda t: state.pool.pop(a.key, None) if len(probe.calls) == 3 else None
+    clock.now += 60
+    assert put(probe_url=OTHER)["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("state_before", ["lost", "unavailable"])
+def test_previous_exit_wins_over_a_faster_and_a_preferred_one(probe, clock, old_proxy, monkeypatch, state_before):
+    a, b, c = old_proxy(score=9.0), old_proxy(score=1.0), old_proxy(score=2.0)
+    probe.answers = {b: None, c: None}
+    put()
+    assert target() is a
+    monkeypatch.setattr(leases, "LEASE_CANDIDATES", 2)  # by score alone the previous exit would be cut off
+    probe.answers = {a: None, b: None, c: None}
+    recheck()
+    recheck()
+    if state_before == "unavailable":
+        clock.now += 60
+        put()
+    assert state.leases["s"].state == state_before
+    probe.answers = {a: 5.0, b: 0.1}
+    clock.now += 60
+    view = put(prefer_egress=b.egress)
+    assert target() is a
+    assert (view["generation"], view["switches_today"]) == (1, 0)
+
+
+def test_put_after_a_loss_obeys_the_switch_limit(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put(max_switches_per_day=0)
+    del state.pool[a.key]
+    recheck()
+    clock.now += 60
+    probe.calls.clear()
+    view = put(max_switches_per_day=0)
+    assert (view["state"], view["generation"], view["switches_today"]) == ("lost", 1, 0)
+    assert "max_switches_per_day" in view["reason"] and not probe.calls
+    same = old_proxy(egress=a.egress)  # the same address is not a switch
+    view = put(max_switches_per_day=0)
+    assert (view["state"], view["generation"]) == ("active", 1) and target() is same
+
+
+@pytest.mark.parametrize("change", ["remove", "egress", "flip", "suspend"])
+def test_a_target_gone_or_moved_during_the_probe_is_not_taken(probe, clock, old_proxy, change):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+
+    def during(t):
+        if t is not a:
+            return
+        if change == "remove":
+            state.pool.pop(a.key, None)
+        elif change == "egress":
+            a.egress = "198.51.100.250"
+        elif change == "flip":
+            a.egress_flip = clock.now
+        else:
+            a.ok = False
+
+    probe.during = during
+    put()
+    assert target() is b
+
+
+def test_an_upstream_moved_during_the_probe_is_not_taken(probe, clock, old_proxy, make_upstream):
+    p, u = old_proxy(), make_upstream()
+    probe.during = lambda t: setattr(u, "egress", "192.0.2.99") if t is u else None
+    probe.answers = {p: 2.0}
+    put(upstreams=["vpn-a"])
+    assert target() is p
+
+
+@pytest.mark.parametrize("answer", [1.0, None])
+def test_loss_found_right_after_the_recheck_probe(probe, clock, old_proxy, answer):
+    a = old_proxy()
+    put()
+    probe.answers = {a: answer}
+    probe.during = lambda t: state.pool.pop(a.key, None)
+    recheck()
+    lease = state.leases["s"]
+    assert (lease.state, lease.reason) == ("lost", "proxy left the pool")
+
+
+@pytest.mark.parametrize("request_", [lambda: leases.slow("s"), lambda: leases.put("s", {"probe_url": OTHER})])
+def test_a_lease_deleted_during_a_request_is_not_reported_active(probe, clock, old_proxy, request_):
+    old_proxy()
+    old_proxy()
+    put(min_switch_seconds=0)
+    clock.now += 60
+
+    async def run():
+        probe.gate = asyncio.Event()
+        first = asyncio.create_task(request_())
+        queued = asyncio.create_task(request_())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        leases.delete("s")
+        probe.gate.set()
+        return await first, await queued
+
+    for view in asyncio.run(run()):
+        assert (view["state"], view["exit"], view["via"]) == ("deleted", None, None)
+    assert not state.leases
+
+
+def test_recheck_skips_a_lease_deleted_while_it_waited(probe, clock, old_proxy):
+    old_proxy()
+    put()
+    probe.calls.clear()
+
+    async def run():
+        async with state.leases["s"].lock:
+            task = asyncio.create_task(leases.recheck_leases())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            leases.delete("s")
+        await task
+
+    asyncio.run(run())
+    assert not probe.calls
+
+
+def test_recheck_waits_for_a_request_in_progress(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put(min_switch_seconds=0)
+    clock.now += 60
+    probe.calls.clear()
+
+    async def run():
+        probe.gate = asyncio.Event()
+        switching = asyncio.create_task(leases.slow("s"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        checking = asyncio.create_task(leases.recheck_leases())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert probe.calls == [b]  # the old exit is not probed while it is being replaced
+        probe.gate.set()
+        await asyncio.gather(switching, checking)
+
+    asyncio.run(run())
+    assert probe.calls == [b, b] and target() is b
+
+
+def test_slow_is_refused_by_the_selection_rate_limit(probe, clock, old_proxy):
+    a, _ = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5}
+    put(min_switch_seconds=0)
+    probe.calls.clear()
+    view = slow()
+    assert "selection rate limited" in view["reason"]
+    assert target() is a and not probe.calls
+
+
+@pytest.mark.parametrize("change", ["remove", "suspend", "egress", "flip"])
+def test_route_refuses_an_exit_that_changed(probe, clock, old_proxy, change):
+    a = old_proxy()
+    put()
+    clock.now += 100
+    if change == "remove":
+        del state.pool[a.key]
+    elif change == "suspend":
+        a.ok = False
+    elif change == "egress":
+        a.egress = "198.51.100.250"
+    else:
+        a.egress_flip = clock.now
+    lease = state.leases["s"]
+    assert leases.route("s") == ("refuse", None)
+    assert lease.urgent and lease.kicked_at == clock.now
+    assert (lease.state, lease.target, lease.generation) == ("active", a, 1)  # route does not switch
+    lease.urgent = False
+    assert leases.route("s") == ("refuse", None) and not lease.urgent  # not marked on every request
+    clock.now += 60
+    leases.route("s")
+    assert lease.urgent
+
+
+def test_route_takes_a_suspended_proxy_from_the_reserve(probe, clock, old_proxy):
+    a = old_proxy()
+    put()
+    a.ok = False
+    state.reserve[a.key] = state.pool.pop(a.key)
+    assert leases.route("s") == ("proxy", a)
+
+
+@pytest.mark.parametrize("change", ["down", "egress"])
+def test_route_refuses_an_upstream_that_changed(probe, clock, make_upstream, change):
+    u = make_upstream()
+    put(upstreams=["vpn-a"])
+    if change == "down":
+        u.up = False
+    else:
+        u.egress = "192.0.2.99"
+    assert leases.route("s") == ("refuse", None) and state.leases["s"].urgent
+
+
+def test_due_only_round_takes_marked_leases_alone(probe, clock, old_proxy):
+    old_proxy()
+    put("a")
+    put("b")
+    probe.calls.clear()
+    leases.kick(state.leases["b"])
+    asyncio.run(leases.recheck_leases(due_only=True))
+    assert len(probe.calls) == 1 and not state.leases["b"].urgent
+
+
+def test_loop_retries_a_deferred_switch_without_waiting_for_a_round(probe, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "LEASE_MIN_SELECT_INTERVAL", 0.05)
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+
+    async def run():
+        await leases.put("s", {"probe_url": URL, "on_loss": "switch"})
+        task = asyncio.create_task(leases.lease_loop())
+        await asyncio.sleep(0)
+        del state.pool[a.key]
+        leases.kick()
+        await asyncio.sleep(0.01)
+        assert state.leases["s"].retry
+        await asyncio.sleep(0.15)
+        task.cancel()
+
+    asyncio.run(run())
+    assert target() is b
 
 
 def test_ttl_delete_and_get(probe, clock, old_proxy):
