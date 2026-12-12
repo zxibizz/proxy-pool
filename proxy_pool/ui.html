@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>proxy-pool</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f5a524;--bad:#f0506e;--acc:#6ea8fe}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0 0 10px;color:var(--dim);font-weight:600}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.muted{color:var(--dim)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.big{font-size:24px;font-weight:650}
+.small{font-size:12px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+code{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12.5px;word-break:break-all}
+.note{border-left:3px solid var(--warn);padding:6px 10px;margin-top:10px;background:#1d1a12;border-radius:4px}
+button{background:var(--acc);color:#0b0d11;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input,select{background:#0b0d11;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
+input{flex:1;min-width:160px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--dim);font-weight:600;cursor:pointer;user-select:none;font-size:12.5px}
+th.num,td.num{text-align:right}
+.scroll{overflow-x:auto}
+.tag{font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.lat-ok{color:var(--ok)}.lat-mid{color:var(--warn)}.lat-bad{color:var(--bad)}
+#test-out{margin-top:10px}
+.sm{display:none}
+@media (max-width:640px){main{padding:10px}.hm{display:none}.sm{display:block}th,td{padding:6px 5px;font-size:13px}.big{font-size:21px}code{font-size:11.5px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <span id="dot" class="dot"></span>
+  <h1>proxy-pool</h1>
+  <span class="muted" id="sub">loading…</span>
+</header>
+
+<div class="grid" id="cards"></div>
+
+<div class="box">
+  <h2>How to use</h2>
+  <div class="row small" style="gap:6px;flex-direction:column;align-items:flex-start">
+    <div>HTTP: <code id="ex-http">curl -x http://HOST:8080 https://example.com/</code></div>
+    <div>SOCKS5: <code id="ex-socks">curl -x socks5h://HOST:8080 https://example.com/</code></div>
+    <div>Sticky session (same egress while it lives): <code id="ex-sticky">curl -x http://job1@HOST:8080 https://example.com/</code></div>
+  </div>
+  <div class="note small">HTTPS only (port <span id="ports">443</span>); plain http:// and other ports are rejected. The proxies belong to strangers: never log in through the pool,
+    send requests carrying a login, cookie, token or API key through your own trusted proxy or VPN, not through a free pool. Always verify certificates (no <code>-k</code> / <code>verify=False</code>).</div>
+</div>
+
+<div class="box">
+  <div class="row"><h2 style="margin:0">Test request through the pool</h2><button id="test-btn">Test</button></div>
+  <div id="test-out" class="small muted">Fetches a Cloudflare page through the pool and shows the proxy, egress IP and time taken.</div>
+</div>
+
+<div class="box">
+  <h2 id="tbl-title">Alive proxies</h2>
+  <div class="row" style="margin-bottom:10px">
+    <input id="q" placeholder="filter: address or egress IP">
+    <select id="scheme"><option value="">all types</option><option>http</option><option>socks5</option><option>socks4</option></select>
+  </div>
+  <div class="scroll"><table>
+    <thead><tr>
+      <th data-k="proxy">Proxy</th><th data-k="scheme" class="hm">Type</th><th data-k="egress" class="hm">Egress IP</th>
+      <th data-k="score" class="num">Score</th><th data-k="latency" class="num hm">Latency</th><th data-k="rel" class="num hm">Reliability</th><th data-k="uses" class="num hm">Requests</th><th data-k="age_min" class="num hm">In pool</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+  <div class="small muted" id="more"></div>
+  <div class="small muted">Score: time to the server's first response in checks, plus the excess seen on client requests (compared with other proxies to the same site), divided by reliability; lower is better. ★ marks the current picks: the best proxy of one of the best egress IPs.</div>
+</div>
+
+<div class="box">
+  <h2>Sources</h2>
+  <div class="scroll"><table><thead><tr><th>List</th><th>Status</th><th class="num">Addresses</th></tr></thead><tbody id="src"></tbody></table></div>
+  <div class="small muted" id="src-note"></div>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const host = location.hostname || "127.0.0.1";
+let data = null, sortK = "score", sortDir = 1, lastOk = 0;
+
+function ago(ts) {
+  if (!ts) return "—";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  return (s / 3600).toFixed(1) + " h ago";
+}
+function dur(min) { return min < 60 ? min + " min" : min < 1440 ? (min / 60).toFixed(1) + " h" : (min / 1440).toFixed(1) + " d"; }
+function bytes(n) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; }
+function latClass(x) { return x < 2 ? "lat-ok" : x < 4 ? "lat-mid" : "lat-bad"; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+function card(title, big, small) { return `<div class="card"><div class="small muted">${title}</div><div class="big">${big}</div><div class="small muted">${small || ""}</div></div>`; }
+
+function render() {
+  const d = data;
+  // the service reports the proxy address: the page may be served under another name by a reverse proxy
+  const addr = d.proxy_address || `${host}:${d.listen_port}`;
+  $("ex-http").textContent = `curl -x http://${addr} https://example.com/`;
+  $("ex-socks").textContent = `curl -x socks5h://${addr} https://example.com/`;
+  $("ex-sticky").textContent = `curl -x http://job1@${addr} https://example.com/`;
+  $("ports").textContent = d.allowed_ports.join(", ");
+  const state = d.alive >= 20 ? "ok" : d.alive >= 3 ? "warn" : "bad";
+  $("dot").className = "dot " + state;
+  $("sub").textContent = `proxy ${addr} · up ${dur(Math.round((d.now - d.started) / 60))} · updated ${ago(lastOk)}`;
+  const r = d.requests, total = r.ok + r.fail;
+  $("cards").innerHTML = [
+    card("Alive proxies", d.alive, `${d.by_scheme.http} http · ${d.by_scheme.socks5} socks5 · ${d.by_scheme.socks4} socks4`),
+    card("Egress IPs", d.egress_ips, `suspended ${d.suspended}`),
+    card("Median latency", d.latency_median != null ? d.latency_median.toFixed(1) + " s" : "—", "full HTTPS request"),
+    card("Pick", d.pick ? d.pick.top : "—", d.pick ? `best egress IPs of ${d.egress_ips} · drops ${d.drops}` : ""),
+    card("Reserve", d.reserve ? d.reserve.size : "—", d.reserve ? (d.reserve.low ? `<span class="lat-bad">fewer than ${d.reserve.below} alive</span> · ` : "") + `revived ${d.reserve.revived}` : ""),
+    card("Requests", `${r.ok}<span class="muted small"> / ${total}</span>`, `failed ${r.fail} · denied ${r.denied}`),
+    card("Failovers", d.dial.dead + d.dial.slow + d.first_byte.fail, `ClientHello retries ${d.first_byte.retry}`),
+    card("Now", `${d.active_connections}`, `connections · sticky sessions ${d.sticky_sessions}`),
+    card("TLS tampering", d.mitm ? d.mitm.banned : "—", d.mitm ? `banned for ${Math.round(d.mitm.ban_hours)} h · from pool ${d.mitm.in_pool}` : ""),
+    card("Traffic", bytes(d.bytes.down), `↑ ${bytes(d.bytes.up)}`),
+    ...(d.upstreams && d.upstreams.length ? [card("VPN upstreams", `${d.upstreams.filter(u => u.up).length}<span class="muted small"> / ${d.upstreams.length}</span>`,
+      d.upstreams.map(u => `<span class="${u.up ? "" : "lat-bad"}">${esc(u.name)} ${u.up ? "✓" : "✗"}</span> ${u.checks} checks · ${u.conns} conns`).join("<br>"))] : []),
+    card("List refresh", d.refreshing ? "running" : ago(d.last_refresh), `${d.candidates} candidates · every ${Math.round(d.refresh_every / 60)} min`),
+  ].join("");
+  renderRows();
+  const src = Object.entries(d.sources);
+  $("src").innerHTML = src.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.up ? '<span class="lat-ok">OK</span>' : '<span class="lat-bad">no response</span>'}</td><td class="num">${v.proxies}</td></tr>`).join("");
+  $("src-note").textContent = `The pool is rechecked every ${Math.round(d.recheck_every / 60)} min; the last refresh took ${Math.round(d.refresh_duration)} s.` +
+    (d.mitm ? ` The certificate is also checked against one of: ${d.mitm.check_hosts.join(", ")}` +
+      (d.mitm.client_hosts ? ` and ${d.mitm.client_hosts} hosts frequently requested by clients (pool proxies only).` : ".") : "");
+}
+
+function renderRows() {
+  const q = $("q").value.trim(), sc = $("scheme").value;
+  let rows = data.proxies.filter(p => (!sc || p.scheme === sc) && (!q || p.proxy.includes(q) || p.egress.includes(q)));
+  rows.sort((a, b) => (a[sortK] > b[sortK] ? 1 : a[sortK] < b[sortK] ? -1 : 0) * sortDir);
+  $("tbl-title").textContent = `Alive proxies (${rows.length})`;
+  const shown = rows.slice(0, 300);
+  $("rows").innerHTML = shown.map(p => `<tr><td>${esc(p.proxy.replace(/^\w+:\/\//, ""))}<div class="sm small muted">${p.scheme} · egress ${esc(p.egress || "—")} · ${dur(p.age_min)} · requests ${p.uses} · reliability ${p.rel.toFixed(2)}</div></td>` +
+    `<td class="hm"><span class="tag">${p.scheme}</span></td><td class="hm">${esc(p.egress || "—")}</td>` +
+    `<td class="num ${latClass(p.score)}" title="first response ${p.ttfb.toFixed(2)} s, client excess ${p.cx >= 0 ? "+" : ""}${p.cx.toFixed(2)} s, reliability ${p.rel.toFixed(2)}">${p.score.toFixed(2)}${p.top ? " ★" : ""}</td>` +
+    `<td class="num hm ${latClass(p.latency)}">${p.latency.toFixed(2)} s</td><td class="num hm">${p.rel.toFixed(2)}</td><td class="num hm">${p.uses}</td><td class="num hm">${dur(p.age_min)}</td></tr>`).join("");
+  $("more").textContent = rows.length > shown.length ? `showing the first ${shown.length} of ${rows.length}` : "";
+}
+
+async function load() {
+  try {
+    const res = await fetch("status", {cache: "no-store"});
+    data = await res.json();
+    lastOk = Date.now() / 1000;
+    render();
+  } catch (e) {
+    $("dot").className = "dot bad";
+    $("sub").textContent = "no response from the service · " + e;
+  }
+}
+
+$("test-btn").onclick = async () => {
+  const b = $("test-btn"), out = $("test-out");
+  b.disabled = true; out.className = "small muted"; out.textContent = "requesting…";
+  try {
+    const r = await (await fetch("test", {method: "POST"})).json();
+    if (r.ok) {
+      out.className = "small";
+      out.innerHTML = `<span class="lat-ok">OK</span> in ${r.seconds} s · egress IP <b>${esc(r.egress)}</b> · via ${esc(r.proxy)}` + (r.attempts > 1 ? ` · attempts ${r.attempts}` : "");
+    } else {
+      out.className = "small";
+      out.innerHTML = `<span class="lat-bad">failed</span> after ${r.seconds} s · attempts ${r.attempts} · ${esc(r.error)}`;
+    }
+  } catch (e) { out.textContent = "error: " + e; }
+  b.disabled = false;
+  load();
+};
+$("q").oninput = renderRows;
+$("scheme").onchange = renderRows;
+document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
+  const k = th.dataset.k;
+  if (sortK === k) sortDir = -sortDir; else { sortK = k; sortDir = 1; }
+  if (data) renderRows();
+});
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

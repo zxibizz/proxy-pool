@@ -1,0 +1,50 @@
+[project]
+name = "proxy-pool"
+version = "0.1.0"
+description = "A live pool of free public proxies behind a single HTTP and SOCKS5 address"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Roman Lee" }]
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["proxy", "proxy-pool", "socks5", "http-proxy"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: No Input/Output (Daemon)",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: Proxy Servers",
+]
+
+[project.urls]
+Homepage = "https://github.com/zxibizz/proxy-pool"
+Repository = "https://github.com/zxibizz/proxy-pool"
+Issues = "https://github.com/zxibizz/proxy-pool/issues"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Package data (ui.html, sources.txt) lives inside the package and ships with it.
+packages = ["proxy_pool"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# Only syntax errors and pyflakes for now; widen once the code is clean under I, B, UP, E and W.
+select = ["F", "E9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"

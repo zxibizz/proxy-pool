@@ -1,0 +1,79 @@
+"""The package imports, ships its data files and starts as a module."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from importlib import resources
+
+import pytest
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def free_ports(count):
+    sockets = [socket.socket() for _ in range(count)]
+    try:
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in sockets]
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def get(port, path):
+    with OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
+        return response.read().decode()
+
+
+def test_import():
+    import proxy_pool
+
+    assert proxy_pool.__doc__
+
+
+@pytest.mark.parametrize("name", ["ui.html", "sources.txt"])
+def test_package_data(name):
+    assert resources.files("proxy_pool").joinpath(name).read_text(encoding="utf-8").strip()
+
+
+def test_module_serves_status_and_metrics(tmp_path):
+    # No sources and no upstreams: the process starts without any outbound traffic.
+    sources = tmp_path / "sources.txt"
+    sources.write_text("")
+    listen_port, metrics_port = free_ports(2)
+    env = os.environ | {
+        "SOURCES_FILE": str(sources),
+        "UPSTREAMS": "",
+        "UPSTREAM": "",
+        "LISTEN_PORT": str(listen_port),
+        "METRICS_PORT": str(metrics_port),
+    }
+    log_path = tmp_path / "proxy_pool.log"
+    with log_path.open("wb") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-u", "-m", "proxy_pool"], env=env, cwd=tmp_path, stdout=log, stderr=subprocess.STDOUT
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                assert process.poll() is None, log_path.read_text()
+                try:
+                    status = get(metrics_port, "/status")
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, log_path.read_text()
+                    time.sleep(0.1)
+            assert isinstance(json.loads(status), dict)
+            assert "proxy_pool_alive" in get(metrics_port, "/metrics")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()

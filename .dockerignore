@@ -1,0 +1,7 @@
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!proxy_pool
+**/__pycache__
+**/*.py[cod]

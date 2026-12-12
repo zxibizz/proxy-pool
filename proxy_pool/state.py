@@ -1,0 +1,33 @@
+import asyncio
+import threading
+import time
+
+from .config import UPSTREAM
+from .proxy import Proxy
+
+
+STARTED = time.time()
+LOOP = None  # asyncio loop, used by the "Test request" button from the HTTP status thread
+TEST_LOCK = threading.Lock()
+pool: dict[str, Proxy] = {}
+banned: dict[str, float] = {}  # proxy "host:port" (any scheme) -> when its certificate-substitution ban expires
+recent_hosts: dict[str, list] = {}  # client domain -> [hit count, last hit time]
+verified: dict[tuple, float] = {}  # (proxy, domain) -> when it was checked after a suspicious session
+background: set = set()
+domain_state: dict[str, tuple] = {}  # domain -> (certificate is genuine, when checked), the confirmation before a ban
+confirming: dict[str, asyncio.Future] = {}
+fail_reasons: dict[str, int] = {}  # check failure reasons since the last recheck, for the log
+sticky: dict[str, tuple[str, float]] = {}
+reserve: dict[str, Proxy] = {}  # removed from the pool but once good; rechecked first when the pool shrinks
+host_ttfb: dict[str, list] = {}  # domain -> [EWMA of the site's latency on top of the proxy's speed, last request time, count]
+pending_drops: list = []  # (proxy, upstream, its downs, its gen, time, suspend): tunnel drops awaiting an upstream probe
+stats = {
+    "reserve_revived": 0, "reserve_checked": 0, "drops": 0,
+    "requests_ok": 0, "requests_fail": 0, "requests_no_pool": 0, "requests_denied": 0,
+    "dial_ok": 0, "dial_dead": 0, "dial_refused": 0, "dial_slow": 0, "dial_upstream": 0, "first_byte_fail": 0, "first_byte_retry": 0,
+    "check_ok": 0, "check_fail": 0, "upstream_up": 0 if UPSTREAM else 1,
+    "candidates": 0, "last_refresh": 0.0, "refresh_seconds": 0.0, "refreshing": 0,
+    "active_conns": 0, "bytes_up": 0, "bytes_down": 0, "mitm_total": 0, "mitm_in_pool": 0, "suspect_checks": 0, "loop_tick": time.monotonic(),
+}
+source_ok: dict[str, int] = {}
+source_count: dict[str, int] = {}

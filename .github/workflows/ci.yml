@@ -1,0 +1,118 @@
+name: CI
+
+# Lint and tests run on every push to main and on pull requests. Pushes to main and v* tags also
+# publish a multi-arch image to GHCR. Tags: `sha-<short>`, `latest` and
+# `main-<YYYYMMDDhhmmss>-<short>` on main, the version on a v* git tag. The timestamped tag sorts
+# by build time, so image update automation such as Flux can follow it.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uvx ruff@0.17.7 check --output-format=github .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run pytest
+
+  image:
+    needs: [lint, test]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=main-{{date 'YYYYMMDDHHmmss'}}-{{sha}},enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+
+      # Load the native image first and run it before anything is published.
+      - name: Build for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: proxy-pool:ci
+          cache-from: type=gha
+
+      - name: Smoke test (read-only rootfs, /status and /metrics answer)
+        run: |
+          fail() {
+            docker logs smoke
+            exit 1
+          }
+          docker run -d --name smoke --read-only -e SOURCES_FILE=/dev/null -p 127.0.0.1:9100:9100 proxy-pool:ci
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:9100/status && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9100/status | jq -e 'type == "object"' > /dev/null || fail
+          curl -fsS http://127.0.0.1:9100/metrics > metrics.txt || fail
+          grep -q proxy_pool_alive metrics.txt || fail
+          curl -fsS http://127.0.0.1:9100/ > ui.html || fail
+          if grep -q 'ui.html not found' ui.html; then fail; fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: push
+        name: Push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}@${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### Image"
+            echo '```'
+            echo "$IMAGE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

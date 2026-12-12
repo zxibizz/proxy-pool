@@ -1,0 +1,73 @@
+import os
+import re
+import ssl
+import urllib.parse
+
+
+def env(name, default):
+    return type(default)(os.environ.get(name, default))
+
+
+LISTEN_PORT = env("LISTEN_PORT", 8080)
+METRICS_PORT = env("METRICS_PORT", 9100)
+SOURCES_FILE = env("SOURCES_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sources.txt"))
+REFRESH_SECONDS = env("REFRESH_SECONDS", 1800)
+RECHECK_SECONDS = env("RECHECK_SECONDS", 120)
+RECHECK_DROP = env("RECHECK_DROP", 3)
+CHECK_URL = env("CHECK_URL", "https://www.cloudflare.com/cdn-cgi/trace")
+CHECK_EXPECT = env("CHECK_EXPECT", "ip=")
+CHECK_TIMEOUT = env("CHECK_TIMEOUT", 10.0)
+CHECK_CONCURRENCY = env("CHECK_CONCURRENCY", 300)
+MAX_LATENCY = env("MAX_LATENCY", 6.0)
+# Max seconds for the TCP connect from a candidate check to the proxy itself: dead ones (about 95%) free their
+# CHECK_CONCURRENCY slot sooner, without extra concurrent connections through the tunnel. 0: CHECK_TIMEOUT.
+CANDIDATE_CONNECT_TIMEOUT = env("CANDIDATE_CONNECT_TIMEOUT", 0.0)
+DIAL_TIMEOUT = env("DIAL_TIMEOUT", 6.0)
+FIRST_BYTE_TIMEOUT = env("FIRST_BYTE_TIMEOUT", 10.0)
+DIAL_ATTEMPTS = env("DIAL_ATTEMPTS", 6)
+FAILS_TO_SUSPEND = env("FAILS_TO_SUSPEND", 2)
+IDLE_TIMEOUT = env("IDLE_TIMEOUT", 300.0)
+HANDSHAKE_TIMEOUT = env("HANDSHAKE_TIMEOUT", 30.0)
+MAX_CONNS = env("MAX_CONNS", 2000)
+# Certificate substitution (MITM): besides CHECK_URL, every check does a certificate-verified TLS handshake with a
+# random domain out of TLS_CHECK_HOSTS and the clients' TLS_CHECK_RECENT most frequent domains of the last hour,
+# since many proxies intercept selectively. A bad certificate bans for MITM_BAN_SECONDS (survives refreshes).
+TLS_CHECK_HOSTS = [h.strip() for h in env("TLS_CHECK_HOSTS", "github.com,www.wikipedia.org").split(",") if h.strip()]
+TLS_CHECK_RECENT = env("TLS_CHECK_RECENT", 3)
+MITM_BAN_SECONDS = env("MITM_BAN_SECONDS", 86400)
+PROXY_ADDRESS = env("PROXY_ADDRESS", "")  # proxy address for clients (host:port), used in the examples on the page
+UI_FILE = env("UI_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html"))
+STICKY_TTL = env("STICKY_TTL", 1800.0)
+READY_MIN = env("READY_MIN", 3)
+MAX_CANDIDATES = env("MAX_CANDIDATES", 40000)
+# Comma-separated SOCKS5 host:port that all outgoing connections go through (empty: direct).
+# UPSTREAM is the old name, for a single upstream.
+UPSTREAM = ",".join(x.strip() for x in env("UPSTREAMS", env("UPSTREAM", "")).split(",") if x.strip())
+UPSTREAM_TIMEOUT = env("UPSTREAM_TIMEOUT", 3.0)  # upstream TCP connect + greeting; longer means the upstream is stuck
+UPSTREAM_PROBE_SECONDS = env("UPSTREAM_PROBE_SECONDS", 10)  # how often to probe the upstream itself (TLS to CHECK_URL)
+# Selection: egress IPs are ranked by the score (Proxy.score) of their best proxy; a random one is taken from the
+# top PICK_TOP_SHARE, but at least PICK_TOP_MIN egresses (IP diversity beats speed). The rest are for retries.
+PICK_TOP_SHARE = env("PICK_TOP_SHARE", 0.33)
+PICK_TOP_MIN = env("PICK_TOP_MIN", 10)
+REL_ALPHA = env("REL_ALPHA", 0.2)  # weight of a new outcome in reliability
+DROP_BURST = env("DROP_BURST", 3)  # drops on this many different proxies within 2 s mean a VPN failure, held against none
+# Reserve: proxies removed from the pool that used to be good (passed RESERVE_MIN_PASSES checks or served a client).
+# With fewer than RESERVE_BELOW alive, every recheck starts with the RESERVE_BATCH best of the reserve (within the
+# same CHECK_CONCURRENCY limit); a refresh checks them first. Forgotten after RESERVE_FAILS failures in the reserve
+# or RESERVE_TTL after the last success; the reserve holds at most RESERVE_MAX.
+RESERVE_BELOW = env("RESERVE_BELOW", 50)
+RESERVE_BATCH = env("RESERVE_BATCH", 30)
+RESERVE_MAX = env("RESERVE_MAX", 500)
+RESERVE_FAILS = env("RESERVE_FAILS", 6)
+RESERVE_TTL = env("RESERVE_TTL", 86400)
+RESERVE_MIN_PASSES = env("RESERVE_MIN_PASSES", 3)
+# HTTPS only: a password, cookie or token must not go in clear text through a third-party proxy.
+ALLOWED_PORTS = {int(x) for x in env("ALLOWED_PORTS", "443").split(",") if x.strip()}
+
+SCHEMES = {"http": "http", "https": "http", "socks4": "socks4", "socks4a": "socks4",
+           "socks5": "socks5", "socks5h": "socks5"}
+LINE_RE = re.compile(r"(?:([a-z0-9]+)://)?(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?!\d)", re.I)
+TLS = ssl.create_default_context()
+
+
+CHECK = urllib.parse.urlsplit(CHECK_URL)

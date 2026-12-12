@@ -1,0 +1,17 @@
+services:
+  proxy-pool:
+    image: ghcr.io/zxibizz/proxy-pool:latest
+    restart: unless-stopped
+    ports:
+      # Loopback only: neither port has authentication.
+      - "127.0.0.1:8080:8080"  # HTTP CONNECT and SOCKS5
+      - "127.0.0.1:9100:9100"  # status page, /status, /metrics
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PROXY_ADDRESS: "localhost:8080"
+      # Send all outgoing traffic through SOCKS5 upstreams (no authentication), e.g. VPN exits.
+      # The names must resolve from this container.
+      # UPSTREAMS: "vpn-a:1080,vpn-b:1080"
