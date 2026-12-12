@@ -95,6 +95,45 @@ def test_missing_directory_only_logs(tmp_path, capsys):
     assert "cannot write" in capsys.readouterr().out
 
 
+def test_periodic_save_does_not_overtake_a_later_one(path, make_proxy, monkeypatch):
+    make_proxy()
+    monkeypatch.setattr(persist, "STATE_SAVE_SECONDS", 0.01)
+
+    async def run():
+        task = asyncio.create_task(persist.save_loop(path))
+        async with asyncio.timeout(5):
+            while not os.path.exists(path):
+                await asyncio.sleep(0.01)
+        task.cancel()
+
+    asyncio.run(run())
+    older = next(persist._numbers), persist._snapshot()
+    make_proxy()
+    assert persist.save(path) and persist._write(path, *older)
+    with open(path) as f:
+        assert len(json.load(f)["proxies"]) == 2
+
+
+def test_leftovers_of_cut_off_writes_are_removed(path, tmp_path):
+    others = ["state.json.bak.tmp", "other.json.abcd1234.tmp", "state.json.abcd1234"]
+    for name in others + ["state.json.abcd_123.tmp", "state.json.zzzzzzzz.tmp"]:
+        (tmp_path / name).write_text("x")
+    assert not persist.load(path)
+    assert sorted(os.listdir(tmp_path)) == sorted(others)
+
+
+def test_lifetimes_and_the_number_of_leases_are_bounded(path, probe, old_proxy, monkeypatch, capsys):  # noqa: F811
+    old_proxy()
+    for name, ttl in (("short", 600), ("long", 3000), ("middle", 1200)):
+        put(name, ttl=ttl)
+    state.leases["long"].expires += 10**9
+    monkeypatch.setattr(persist, "MAX_SESSIONS", 2)
+    restart(path)
+    assert sorted(state.leases) == ["long", "middle"]
+    assert lease("long").expires <= time.time() + persist.LEASE_TTL_MAX
+    assert "dropped: short" in capsys.readouterr().out
+
+
 def test_no_file_is_silent(path, capsys):
     assert not persist.load(path)
     assert capsys.readouterr().out == ""
@@ -232,28 +271,7 @@ def test_verifying_refuses_until_the_exit_is_checked(path, probe, old_proxy):  #
     assert view["switches_today"] == 0
 
 
-@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
-@pytest.mark.parametrize("change", ["egress", "flip", "probe", "check", "gone"])
-def test_exit_not_confirmed(path, probe, old_proxy, clock, on_loss, change):  # noqa: F811
-    p, other = old_proxy(score=0.1), old_proxy()
-    probe.answers = {p: 0.1}
-    put(on_loss=on_loss)
-    assert lease().target is p
-    clock.now += 100
-    restart(path)
-    q = state.pool[p.key]
-    checked(p, other)
-    if change == "egress":
-        q.egress = "192.0.2.50"
-    elif change == "flip":
-        q.egress_flip = clock.now
-    elif change == "probe":
-        probe.answers = {q: None}
-    elif change == "check":
-        q.ok, q.check_fails = False, 1
-    else:
-        del state.pool[p.key]
-    recheck()
+def assert_lost_or_switched(on_loss, other):
     if on_loss == "refuse":
         assert (lease().state, lease().target) == ("lost", None)
         assert leases.route("s") == ("refuse", None)
@@ -262,32 +280,130 @@ def test_exit_not_confirmed(path, probe, old_proxy, clock, on_loss, change):  # 
         assert lease().generation == 2
 
 
-def test_switch_waits_for_the_restored_pool(path, probe, old_proxy, clock):  # noqa: F811
+def restored_exit(path, probe, old_proxy, clock, on_loss="refuse"):  # noqa: F811
+    """A lease on the slower of two proxies, restarted long enough after its selection: (its proxy, the other one)."""
     p, other = old_proxy(score=0.1), old_proxy()
     probe.answers = {p: 0.1}
-    put(on_loss="switch")
+    put(on_loss=on_loss)
+    assert lease().target is p
     clock.now += 100
     restart(path)
-    q = state.pool[p.key]
+    probe.calls.clear()
+    probe.answers = {}
+    return state.pool[p.key], other
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+@pytest.mark.parametrize("change", ["egress", "flip", "egress and check", "gone"])
+def test_exit_not_confirmed(path, probe, old_proxy, clock, on_loss, change):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock, on_loss)
+    checked(q, other)
+    if change.startswith("egress"):
+        q.egress = "192.0.2.50"
+        if change == "egress and check":
+            q.ok, q.check_fails = False, 1
+    elif change == "flip":
+        q.egress_flip = clock.now
+    else:
+        del state.pool[q.key]
+    recheck()
+    assert_lost_or_switched(on_loss, other)
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+def test_a_failed_check_is_waited_out(path, probe, old_proxy, clock, on_loss):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock, on_loss)
+    checked(other)
     q.check_fails = 1
     recheck()
-    assert lease().state == "verifying" and leases.route("s") == ("refuse", None)
+    clock.now += leases.RECHECK_SECONDS
+    recheck()
+    assert lease().state == "verifying" and lease().target is q and not probe.calls
+    checked(q)
+    recheck()
+    assert (lease().state, lease().target, lease().generation) == ("active", q, 1)
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+def test_an_exit_not_seen_in_time_is_lost(path, probe, old_proxy, clock, on_loss):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock, on_loss)
+    recheck()
+    clock.now += 10 * leases.RECHECK_SECONDS  # the first check round may take any time: no limit until it ends
+    recheck()
+    assert lease().state == "verifying"
+    checked(other)
+    q.check_fails = 2
+    recheck()
+    clock.now += leases.RECHECK_SECONDS + leases.CHECK_TIMEOUT - 1
+    recheck()
+    assert lease().state == "verifying"
+    clock.now += 2
+    recheck()
+    assert_lost_or_switched(on_loss, other)
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+@pytest.mark.parametrize("second", [1.0, None])
+def test_one_failed_probe_is_not_a_loss(path, probe, old_proxy, clock, on_loss, second):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock, on_loss)
+    checked(q, other)
+    probe.answers = {q: None}
+    recheck()
+    put(on_loss=on_loss)  # neither probes again right away
+    recheck()
+    assert probe.calls == [q] and lease().state == "verifying" and lease().target is q
+    clock.now += leases.LEASE_MIN_SELECT_INTERVAL
+    probe.answers = {q: second}
+    recheck()
+    if second:
+        assert (lease().state, lease().target, lease().generation, lease().fails) == ("active", q, 1, 0)
+    else:
+        assert_lost_or_switched(on_loss, other)
+
+
+def test_switch_waits_for_the_restored_pool(path, probe, old_proxy, clock):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock, "switch")
+    q.egress = "192.0.2.50"
+    recheck()
+    assert put(on_loss="switch")["state"] == "verifying" and leases.route("s") == ("refuse", None)
     checked(other)
     clock.now += 2
     recheck()
     assert lease().target is state.pool[other.key]
 
 
-def test_put_on_verifying_selects_as_on_lost(path, probe, old_proxy, clock):  # noqa: F811
-    p, fast, preferred = old_proxy(score=0.1), old_proxy(), old_proxy()
-    probe.answers = {p: 0.1}
-    put()
-    clock.now += 100
-    restart(path)
-    checked(fast, preferred)  # the previous exit has not been checked yet
-    probe.answers = {state.pool[fast.key]: 0.1}
+def test_put_keeps_an_exit_not_checked_yet(path, probe, old_proxy, clock):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock)
+    for others_checked in (False, True):
+        if others_checked:
+            checked(other)
+        view = put(prefer_egress=other.egress)
+        assert (view["state"], view["reason"]) == ("verifying", "verifying the restored exit, retry later")
+        assert lease().target is q and not probe.calls
+    checked(q)
+    view = put()
+    assert (view["state"], view["generation"], view["exit"]) == ("active", 1, q.egress)
+    assert probe.calls == [q]
+
+
+def test_put_selects_after_a_loss_only_once_the_pool_is_checked(path, probe, old_proxy, clock):  # noqa: F811
+    q, other = restored_exit(path, probe, old_proxy, clock)
+    del state.pool[q.key]
+    for _ in range(2):
+        view = put()
+        assert (view["state"], view["reason"]) == ("lost", "the restored pool is being checked, retry later")
+    assert not probe.calls
+    checked(other)
+    assert put()["state"] == "active" and lease().target is state.pool[other.key]
+
+
+def test_put_on_a_lost_restored_exit_selects(path, probe, old_proxy, clock):  # noqa: F811
+    q, fast = restored_exit(path, probe, old_proxy, clock)
+    preferred = old_proxy()
+    checked(fast, preferred)
+    q.egress = "192.0.2.50"
     view = put(prefer_egress=preferred.egress)
-    assert view["state"] == "active" and lease().target is state.pool[preferred.key]
+    assert view["state"] == "active" and lease().target is preferred
     assert view["generation"] == 2
 
 
@@ -324,6 +440,15 @@ def test_upstream_exit(path, probe, make_upstream, egress, result):  # noqa: F81
     u.up, u.gen, u.egress = True, 1, egress
     recheck()
     assert lease().state == result
+
+
+def test_upstream_without_a_known_egress_is_no_loss(path, probe, make_upstream):  # noqa: F811
+    u = make_upstream()
+    put(upstreams=["vpn-a"])
+    restart(path)
+    u.gen, u.egress = 1, ""  # CHECK_URL tells no address
+    recheck()
+    assert lease().state == "active" and lease().target is u
 
 
 def test_upstream_down_after_the_start(path, probe, make_upstream):  # noqa: F811

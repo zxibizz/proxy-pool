@@ -3,16 +3,19 @@ leases. Nothing restored is trusted as it is: a proxy stays out of rotation unti
 refuses traffic until its exit is verified (leases.py)."""
 
 import asyncio
+import itertools
 import json
 import math
 import os
+import re
 import tempfile
+import threading
 import time
 
 from . import leases as leases_mod
 from . import upstream as upstream_mod
 from .checker import addr, is_banned
-from .config import LEASE_TTL_MAX, NAME_RE, SCHEMES, STATE_SAVE_SECONDS
+from .config import LEASE_TTL_MAX, MAX_SESSIONS, NAME_RE, SCHEMES, STATE_SAVE_SECONDS
 from .proxy import Proxy
 from .state import banned, leases, pool, reserve, stats
 from .util import ip_literal, log
@@ -26,6 +29,9 @@ LEASE_PARAMS = ("probe_url", "prefer_egress", "upstreams", "prefer_upstream_marg
 LEASE_STATE = ("state", "egress", "exit_id", "generation", "since", "chosen_at", "selected_at", "selected_url",
                "switches", "expires", "latency", "colo", "reason", "retry")
 LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_STATE
+_numbers = itertools.count(1)  # snapshots in the order they were taken
+_writing = threading.Lock()
+_written = 0  # the number of the snapshot in the file
 
 
 # --- writing ------------------------------------------------------------------------------------
@@ -33,6 +39,7 @@ LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_STATE
 
 def _lease_record(lease):
     record = {key: getattr(lease, key) for key in ("name",) + LEASE_PARAMS + LEASE_STATE}
+    record["switches"] = list(lease.switches)  # changed in place, while a thread may be writing the snapshot
     target = lease.target
     record["via"] = None if target is None else "proxy" if isinstance(target, Proxy) else "upstream"
     record["exit"] = None if target is None else target.key if isinstance(target, Proxy) else target.name
@@ -55,19 +62,36 @@ def _snapshot():
     }
 
 
-def save(path):
-    """Replaces the file atomically; it is readable by the owner only. A failure is logged, False is returned."""
+def _sync_directory(path):
+    """Makes the rename durable; where a directory cannot be opened or synced, that is skipped."""
+    try:
+        fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _write(path, number, snapshot):
+    global _written
     temporary = None
     try:
-        data = json.dumps(_snapshot(), allow_nan=False, separators=(",", ":")).encode()
-        fd, temporary = tempfile.mkstemp(prefix=f"{os.path.basename(path)}.", suffix=".tmp",
-                                         dir=os.path.dirname(os.path.abspath(path)))  # mode 0600
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temporary, path)
-        temporary = None
+        data = json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode()
+        with _writing:
+            if number < _written:  # a later snapshot is already there: the save at stop overtook the periodic one
+                return True
+            fd, temporary = tempfile.mkstemp(prefix=f"{os.path.basename(path)}.", suffix=".tmp",
+                                             dir=os.path.dirname(os.path.abspath(path)))  # mode 0600
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary, path)
+            temporary = None
+            _written = number
+            _sync_directory(path)
         return True
     except Exception as e:
         log(f"state: cannot write {path}: {e}")
@@ -80,10 +104,16 @@ def save(path):
                 pass
 
 
+def save(path):
+    """Replaces the file atomically; it is readable by the owner only. A failure is logged, False is returned."""
+    return _write(path, next(_numbers), _snapshot())
+
+
 async def save_loop(path):
     while True:
         await asyncio.sleep(STATE_SAVE_SECONDS)
-        save(path)
+        # The snapshot is taken on the event loop, which owns the state; a slow disk must not stall the traffic
+        await asyncio.to_thread(_write, path, next(_numbers), _snapshot())
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -194,12 +224,28 @@ def _parse(data):
     records = _list(data["leases"], "leases")
     held = {x.name: x for x in (_lease(record, proxies) for record in records)}
     _check(len(held) == len(records), "leases: a name is used twice")
-    return proxies, bans, {name: x for name, x in held.items() if x.expires > now}
+    held = {name: x for name, x in held.items() if x.expires > now}
+    for lease in held.values():
+        lease.expires = min(lease.expires, now + LEASE_TTL_MAX)
+    return proxies, bans, held
+
+
+def _remove_leftovers(path):
+    """Temporary files of writes that were cut off: only those named as _write names them."""
+    directory, name = os.path.split(os.path.abspath(path))
+    pattern = re.compile(re.escape(name) + r"\.[a-z0-9_]{8}\.tmp")
+    try:
+        for entry in os.listdir(directory):
+            if pattern.fullmatch(entry):
+                os.unlink(os.path.join(directory, entry))
+    except OSError as e:
+        log(f"state: cannot remove old temporary files in {directory}: {e}")
 
 
 def load(path):
     """Restores the state at start. Without a file this does nothing; a file that cannot be used is logged and ignored.
     True if the state was restored."""
+    _remove_leftovers(path)
     try:
         with open(path, "rb") as f:
             proxies, bans, held = _parse(json.loads(f.read()))
@@ -209,6 +255,11 @@ def load(path):
         log(f"state: ignoring {path}, starting empty: {e.__class__.__name__}: {e}")
         return False
     banned.update(bans)
+    latest = sorted(held.values(), key=lambda x: x.expires, reverse=True)
+    if len(latest) > MAX_SESSIONS:
+        dropped = ", ".join(x.name for x in latest[MAX_SESSIONS:])
+        log(f"state: more leases than MAX_SESSIONS={MAX_SESSIONS}, dropped: {dropped}")
+        held = {x.name: x for x in latest[:MAX_SESSIONS]}
     # The exits of the leases go first: the first check round takes the pool in order
     exits = {x.target.key for x in held.values() if isinstance(x.target, Proxy)}
     for key in sorted(proxies, key=lambda k: k not in exits):

@@ -11,9 +11,9 @@ from . import probe as probe_mod
 from . import upstream as upstream_mod
 from .checker import is_banned
 from .config import (
-    LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
+    CHECK_TIMEOUT, LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
     LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
-    NAME_RE,
+    NAME_RE, RECHECK_SECONDS,
 )
 from .proxy import Proxy
 from .state import background, leases, pool, probe_times, reserve, stats
@@ -67,6 +67,8 @@ class Lease:
     retry: tuple | None = None  # (why, label of the lost target): a switch deferred by the selection rate limit
     verify_at: float = 0.0  # when a "verifying" lease is looked at again
     lost_why: str = ""  # verification failed, the switch waits for the restored pool to be checked
+    verify_until: float = 0.0  # when waiting for the exit to be seen ends; 0 until the restored pool is checked
+    probe_after: float = 0.0  # no verification probe before this, after a failed one
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -376,6 +378,12 @@ async def put(name, params):
             return _reply(lease)
         for key, value in params.items():
             setattr(lease, key, value)
+        if lease.state == "verifying":
+            await _verify(lease)  # never a selection while the exit may still be there
+            if lease.state == "verifying":
+                return _reply(lease, "verifying the restored exit, retry later")
+        if stats["restoring"] and lease.state != "active" and lease.exit_id is not None:
+            return _reply(lease, "the restored pool is being checked, retry later")  # little to choose from yet
         if lease.state != "active" or lease.probe_url != lease.selected_url:
             left = _wait_left(lease)
             if left > 0:
@@ -484,7 +492,7 @@ async def _lose(lease, why):
 
 def _unconfirmed(lease):
     """Why the exit of a restored lease cannot be taken back; "" if it can be probed, None if it is too early to tell:
-    the pool has not checked the proxy, or no probe of the upstream has passed, since the start."""
+    the pool has no passed check of the proxy, or no probe of the upstream has passed, since the start."""
     target = lease.target
     if target is None:
         return "the exit was not restored"
@@ -493,18 +501,26 @@ def _unconfirmed(lease):
             # The VPN may still be connecting: no verdict before the restored pool is checked
             return "upstream is down" if target.down_total and not stats["restoring"] else None
         current = target
-        moved = bool(lease.egress) and current.egress != lease.egress
     else:
         current = _current(target)
         if current is None:
             return "proxy left the pool"
         if is_banned(current):
             return "proxy banned for certificate substitution"
-        if not current.ok:
-            return "proxy failed its check" if current.check_fails else None
-        moved = current.egress != lease.egress or current.egress_flip > lease.chosen_at
     lease.target = current
-    return "the exit changed its egress IP" if moved else ""
+    if _moved(lease, current):
+        return "the exit changed its egress IP"
+    # A failed check is no loss, as for any lease: the proxy is waited for while the pool keeps it
+    return "" if isinstance(current, Upstream) or _usable(current) else None
+
+
+def _waited_too_long(lease):
+    """Whether the exit has not been seen for RECHECK_SECONDS after the whole restored pool was checked, plus the time
+    one more check of it takes."""
+    if stats["restoring"]:
+        return False
+    lease.verify_until = lease.verify_until or time.time() + RECHECK_SECONDS + CHECK_TIMEOUT
+    return time.time() >= lease.verify_until
 
 
 async def _verify(lease):
@@ -512,8 +528,13 @@ async def _verify(lease):
     lease.verify_at = time.time() + VERIFY_POLL
     why = lease.lost_why or _unconfirmed(lease)
     if why is None:
-        return
+        if not _waited_too_long(lease):
+            return
+        why = "the exit was not seen again after the restart"
     if not why:
+        if time.time() < lease.probe_after:
+            lease.verify_at = lease.probe_after
+            return
         if not _grant(1):
             lease.verify_at = max(lease.verify_at, _budget_free_at())
             return
@@ -522,12 +543,22 @@ async def _verify(lease):
         result = await _probe(target, lease.selected_url or lease.probe_url)
         if leases.get(lease.name) is not lease:
             return
-        if result is not None and result.ok and _still_there(target, *seen):
-            lease.state, lease.latency, lease.colo = "active", result.latency, result.colo
-            lease.fails, lease.reason = 0, ""
-            log(f"lease {lease.name}: exit {lease.egress or '?'} via {_label(target)} verified after the restart")
+        why = _unconfirmed(lease)  # the pool may have changed during the probe
+        if why is None:
             return
-        why = "probe failed after the restart"
+        if not why:
+            if result is not None and result.ok:
+                if not _still_there(target, *seen):
+                    return
+                lease.state, lease.latency, lease.colo = "active", result.latency, result.colo
+                lease.fails, lease.reason = 0, ""
+                log(f"lease {lease.name}: exit {lease.egress or '?'} via {_label(target)} verified after the restart")
+                return
+            lease.fails += 1
+            if lease.fails < LEASE_LOSS_FAILS:
+                lease.probe_after = lease.verify_at = time.time() + max(VERIFY_POLL, LEASE_MIN_SELECT_INTERVAL)
+                return
+            why = f"probe failed {lease.fails} times in a row after the restart"
     if lease.on_loss == "switch" and stats["restoring"]:
         lease.lost_why = why  # there is little to choose from yet
         return

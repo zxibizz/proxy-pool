@@ -159,7 +159,7 @@ chromium --proxy-server=http://pool:8090
 | Port not in `ALLOWED_PORTS` | `403` | `0x02` |
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
-| The login is only a name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
+| Any other login with the lease's name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
 | Password `lease` or a [lease port](#ports-bound-to-a-lease-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
@@ -295,7 +295,7 @@ The lease name is the proxy username. Use the word `lease` as the password:
 curl -x http://job1:lease@localhost:8080 https://example.com/
 ```
 
-This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#ports-bound-to-a-lease-no-login).
+This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#ports-bound-to-a-lease-no-login).
 
 If your client needs one particular address, put the lease's `exit` into the password instead:
 
@@ -305,7 +305,7 @@ curl -x http://job1:egress=203.0.113.7@localhost:8080 https://example.com/
 
 With `egress=` the request is [pinned](#pinning-an-exit-ip) to that address or refused. An `egress=` that differs from the lease's exit wins over the lease, and so does any `egress=` while the lease has no exit: the request is routed by the pin alone, to that address or nowhere. So when `generation` changes, take the new `exit` into the password.
 
-Without `lease` or `egress=` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after a restart of the pool, expiry or `DELETE`, the name is an ordinary sticky session again and **may leave through any address**. A request through a lease uses its exit or is refused; it is never retried through another one.
+Without `lease` or `egress=` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after expiry, `DELETE` or a restart of the pool without [`STATE_FILE`](#persistence), the name is an ordinary sticky session again and **may leave through any address** (with `STATE_FILE` the lease survives a restart and refuses traffic while it is `verifying`). A request through a lease uses its exit or is refused; it is never retried through another one.
 
 A lease name is not a credential: anyone who can reach the proxy port can use it, and the status port shows the leases with their exit IPs.
 
@@ -341,8 +341,10 @@ By default everything lives in memory: after a restart the pool is collected ane
 Nothing restored is trusted as it is:
 
 - A restored proxy is out of rotation until it passes a check. These checks start at once. It keeps its age, so it can serve a lease right away.
-- A restored lease that had an exit is `verifying` and refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). It becomes `active` again, with the same `generation`, once the exit has passed a check, still has the same exit IP and passes a probe. Otherwise the exit is lost and `on_loss` applies. A `PUT` meanwhile selects an exit at once, as for a `lost` lease, so only `GET` a lease if you want to keep its exit.
-- Expired leases and bans are dropped.
+- A restored lease that had an exit is `verifying` and refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). It becomes `active` again, with the same `generation`, once the exit has passed a check with the same exit IP and passes a probe.
+- It is lost, and `on_loss` applies, when the proxy leaves the pool and its reserve or is banned, the exit IP differs, the upstream goes down, or `LEASE_LOSS_FAILS` probes fail in a row. One failed check is not a loss. An exit still not seen `RECHECK_SECONDS` (plus `CHECK_TIMEOUT`) after the restored pool has been checked is lost too.
+- A `PUT` does not move a `verifying` lease: it tries to verify the exit and, if that is not possible yet, answers with the `reason` `verifying the restored exit, retry later`. A new exit is selected only after the loss, and not before the restored pool has been checked.
+- Expired leases and bans are dropped. A restored lease expires within `LEASE_TTL_MAX`, and of more than `MAX_SESSIONS` leases those expiring last are kept.
 
 The file is replaced atomically and readable by its owner only; keep it private, since `probe_url` may carry secrets of yours. A file that cannot be read (damaged, or of another format version) is logged and ignored, and a failure to write is logged without stopping the pool. One file belongs to one instance: run a single replica.
 
