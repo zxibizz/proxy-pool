@@ -43,13 +43,28 @@ def split_hostport(s, default_port):
     return host, int(port)
 
 
+def parse_login(user, password):
+    """(session key, lease) of a proxy login. The password "lease" binds the connection to the lease <user>, the way a
+    port of LEASE_PORTS does; any other login names no lease (None). An empty name is a lease nobody has, so a client
+    that lost its lease name is refused rather than sent through the pool."""
+    return sticky_key(user, password), user if password == "lease" else None
+
+
 def lease_session(name):
-    """The session a lease port stands for right now, the same as the login "<name>" with the password
-    "egress=<current exit>"; None: the lease has no exit."""
+    """The session a connection bound to the lease stands for right now, the same as the login "<name>" with the
+    password "egress=<current exit>"; None: the lease has no exit."""
     lease = leases.get(name)
     if lease is None or lease.state != "active" or not lease.egress:
         return None
     return sticky_key(name, f"egress={lease.egress}")
+
+
+def bind(session, lease):
+    """(session key, Attempt) of a request. With a lease, from a port of LEASE_PORTS or from the login, the session
+    of the login gives way to the lease's exit, and nothing else will do."""
+    if lease is None:
+        return session, Attempt()
+    return lease_session(lease), Attempt(lease_only=True)
 
 
 async def handle_http(first, cr, cw, require_auth=False, lease=None):
@@ -62,7 +77,7 @@ async def handle_http(first, cr, cw, require_auth=False, lease=None):
         http_reply(cw, "400 Bad Request", "bad request line")
         return
     headers = lines[1:]
-    session = None
+    session = asked = None
     for h in headers:
         name, _, value = h.partition(":")
         if name.strip().lower() == "proxy-authorization":
@@ -70,7 +85,7 @@ async def handle_http(first, cr, cw, require_auth=False, lease=None):
             if kind.lower() == "basic":
                 try:
                     user, _, password = base64.b64decode(cred).decode().partition(":")
-                    session = sticky_key(user, password)
+                    session, asked = parse_login(user, password)
                 except Exception:
                     pass
     if require_auth and session is None:
@@ -90,17 +105,16 @@ async def handle_http(first, cr, cw, require_auth=False, lease=None):
                        f"{'/'.join(map(str, sorted(ALLOWED_PORTS)))}")
             return
         note_host(host)
-        att = Attempt(lease_only=lease is not None)
-        if lease is not None:  # whatever login the client sent does not count
-            session = lease_session(lease)
+        name = asked if lease is None else lease  # on a lease port the login does not count
+        session, att = bind(session, name)
         try:
             ur, uw, p = await connect_via_pool(host, port, session, att)
         except ConnectionError as e:
             refused = isinstance(e, LeaseRefused)
             stats["requests_denied" if refused else "requests_fail"] += 1
-            if refused and lease is not None:
-                stats["lease_port_refused"] += 1
-                e = f"lease {lease} has no exit"
+            if refused and name is not None:
+                stats["lease_port_refused"] += lease is not None
+                e = f"lease {name} has no exit"
             http_reply(cw, "502 Bad Gateway", f"proxy-pool: {e}")
             return
         try:
@@ -145,17 +159,18 @@ async def read_head_with(first, reader):
 
 
 async def socks5_negotiate(cr, cw, require_auth=False):
-    """SOCKS5 greeting and request. Returns (host, port, session), or None if the client was already refused."""
+    """SOCKS5 greeting and request. Returns (host, port, session, lease the login asks for), or None if the client was
+    already refused."""
     n = (await cr.readexactly(1))[0]
     methods = await cr.readexactly(n)
-    session = None
+    session = asked = None
     if 2 in methods:
         cw.write(b"\x05\x02")
         await cw.drain()
         await cr.readexactly(1)
         user = await cr.readexactly((await cr.readexactly(1))[0])
         password = await cr.readexactly((await cr.readexactly(1))[0])
-        session = sticky_key(user.decode(errors="replace"), password.decode(errors="replace"))
+        session, asked = parse_login(user.decode(errors="replace"), password.decode(errors="replace"))
         if require_auth and session is None:
             stats["requests_auth_required"] += 1
             cw.write(b"\x01\x01")
@@ -190,7 +205,7 @@ async def socks5_negotiate(cr, cw, require_auth=False):
         stats["requests_denied"] += 1
         cw.write(b"\x05\x02\x00\x01" + b"\x00" * 6)
         return None
-    return host, port, session
+    return host, port, session, asked
 
 
 async def handle_socks5(cr, cw, require_auth=False, lease=None):
@@ -198,19 +213,18 @@ async def handle_socks5(cr, cw, require_auth=False, lease=None):
         request = await socks5_negotiate(cr, cw, require_auth)
     if request is None:
         return
-    host, port, session = request
+    host, port, session, asked = request
     note_host(host)
-    att = Attempt(lease_only=lease is not None)
-    if lease is not None:  # whatever login the client sent does not count
-        session = lease_session(lease)
+    name = asked if lease is None else lease  # on a lease port the login does not count
+    session, att = bind(session, name)
     try:
         ur, uw, p = await connect_via_pool(host, port, session, att)
     except ConnectionError as e:
         refused = isinstance(e, LeaseRefused)
         stats["requests_denied" if refused else "requests_fail"] += 1
         code = 4  # host unreachable
-        if refused and lease is not None:
-            stats["lease_port_refused"] += 1
+        if refused and name is not None:
+            stats["lease_port_refused"] += lease is not None
             code = 1  # general failure
         cw.write(bytes([5, code, 0, 1]) + bytes(6))
         return

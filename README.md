@@ -91,7 +91,7 @@ curl -x http://job1:egress=203.0.113.7@localhost:8080 https://www.cloudflare.com
 
 Only proxies exiting through that IP are used. Proxies seen changing their exit IP within the last 24 hours do not qualify. If none is available, the request is refused; it never falls back to another address. The username is optional: the pin applies without one too.
 
-The password is not authentication. Any value other than `egress=<IP>` is ignored.
+The password is not authentication. It means something only as `egress=<IP>` or as the word `lease`, which [routes strictly through a lease](#send-traffic-through-a-lease); any other value is ignored.
 
 If a [lease](#session-leases) has the same name as the session, the lease decides the exit.
 
@@ -104,7 +104,7 @@ docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:8082:8082 -p 127.0.0.1:9100:9100 
   -e AUTH_PORT=8082 ghcr.io/zxibizz/proxy-pool
 ```
 
-The username names the session, and the password `egress=<IP>` [pins the exit IP](#pinning-an-exit-ip): a login `name:egress=<IP>`. Without a pin, use any non-empty password.
+The username names the session, and the password `egress=<IP>` [pins the exit IP](#pinning-an-exit-ip): a login `name:egress=<IP>`. Without a pin, use any non-empty password; the password `lease` [routes through the lease](#send-traffic-through-a-lease) of that name.
 
 Chrome takes only the address on the command line. Give the login when it prompts, or through your automation tool (`page.authenticate()` in Puppeteer, the `proxy` option in Playwright):
 
@@ -146,7 +146,7 @@ chromium --proxy-server=http://pool:8090
 > A lease port has no authentication: whoever can reach it uses the lease's exit, and so looks like your client to the site. Open it only to the clients meant to use it, for example with a network policy or a firewall rule.
 
 - It speaks HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
-- Every connection goes where the login `<lease>` with the password `egress=<current exit>` would take it on the main port: after the exit changes, new connections use the new one.
+- Every connection goes where the [login `<lease>:lease`](#send-traffic-through-a-lease) would take it on the main port: through the current exit of the lease, so after the exit changes, new connections use the new one.
 - Without an `active` lease, or while its exit is out of rotation or has changed its address, the connection is refused (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. Either way no other proxy is tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
 - The port does not create the lease: `PUT` it through the API first. Traffic does not extend its `ttl`, and leases live in memory, so your program has to `GET` it regularly and `PUT` it again after a restart of the pool.
 - The client must not go around the proxy on an error. Where a leak of your own address matters, also block its direct route to the internet.
@@ -159,8 +159,8 @@ chromium --proxy-server=http://pool:8090
 | Port not in `ALLOWED_PORTS` | `403` | `0x02` |
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
-| The session's [lease](#session-leases) has no usable exit | `502` | `0x04` |
-| On a [lease port](#ports-bound-to-a-lease-no-login): the lease has no usable exit | `502` | `0x01` |
+| The login is only a name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
+| Password `lease` or a [lease port](#ports-bound-to-a-lease-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
 ## Session leases
@@ -289,15 +289,23 @@ Errors are JSON: `{"error": "..."}`. Connections over `API_MAX_CONNECTIONS` are 
 
 ### Send traffic through a lease
 
-The lease name is the proxy username. Put the lease's `exit` into the password:
+The lease name is the proxy username. Use the word `lease` as the password:
+
+```bash
+curl -x http://job1:lease@localhost:8080 https://example.com/
+```
+
+This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#ports-bound-to-a-lease-no-login).
+
+If your client needs one particular address, put the lease's `exit` into the password instead:
 
 ```bash
 curl -x http://job1:egress=203.0.113.7@localhost:8080 https://example.com/
 ```
 
-Without `egress=` (`http://job1@localhost:8080`) the lease is applied too, but only while it exists: after a restart of the pool, expiry or `DELETE`, the name is an ordinary sticky session again and **may leave through any address**. That is why `egress=` is recommended. With it the request is [pinned](#pinning-an-exit-ip) to that address or refused, and you `PUT` the lease again.
+With `egress=` the request is [pinned](#pinning-an-exit-ip) to that address or refused. An `egress=` that differs from the lease's exit wins over the lease, and so does any `egress=` while the lease has no exit: the request is routed by the pin alone, to that address or nowhere. So when `generation` changes, take the new `exit` into the password.
 
-A request through a lease uses its exit or is refused; it is never retried through another one. An `egress=` that differs from the lease's exit wins over the lease, and so does any `egress=` while the lease has no exit: the request is routed by the pin alone, to that address or nowhere. So when `generation` changes, take the new `exit` into the password.
+Without `lease` or `egress=` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after a restart of the pool, expiry or `DELETE`, the name is an ordinary sticky session again and **may leave through any address**. A request through a lease uses its exit or is refused; it is never retried through another one.
 
 A lease name is not a credential: anyone who can reach the proxy port can use it, and the status port shows the leases with their exit IPs.
 
