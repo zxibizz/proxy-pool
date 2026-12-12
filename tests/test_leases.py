@@ -125,6 +125,16 @@ def test_prefer_egress_first_then_score_and_limit(probe, clock, old_proxy, monke
     assert probe.calls == [preferred, proxies[1], proxies[3]]
 
 
+@pytest.mark.parametrize("prefer, flipped, probed", [(True, False, True), (False, False, False), (True, True, False)])
+def test_preferred_egress_is_probed_despite_age_and_reliability(probe, clock, old_proxy, prefer, flipped, probed):
+    old = old_proxy()
+    fresh = old_proxy(added=clock.now, rel=0.1, egress_flip=clock.now - 100 if flipped else 0.0)
+    probe.answers = {old: 0.1, fresh: 5.0}
+    put(prefer_egress=fresh.egress if prefer else "")
+    assert (fresh in probe.calls) is probed
+    assert target() is (fresh if probed else old)
+
+
 def test_fastest_probe_wins(probe, clock, old_proxy):
     fast, slower, dead, broken = (old_proxy() for _ in range(4))
     probe.answers = {fast: 0.5, slower: 0.9, dead: None, broken: OSError("boom")}

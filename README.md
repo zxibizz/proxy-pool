@@ -247,7 +247,7 @@ The reply describes the lease:
 | `expires` | Unix time the lease expires |
 | `reason` | Why the lease is in this state, why it switched or why it did not; may be empty |
 
-A `200` does not mean there is an exit: check `state`. A new pool has no proxy older than `LEASE_MIN_AGE` (30 minutes), so until then only an upstream can be selected.
+A `200` does not mean there is an exit: check `state`. A new pool has no proxy older than `LEASE_MIN_AGE` (30 minutes), so until then only an upstream or a proxy with the `prefer_egress` address can be selected.
 
 | Status | When |
 |---|---|
@@ -282,7 +282,7 @@ A lease name is not a credential: anyone who can reach the proxy port can use it
 
 Exits change rarely on purpose. Exits are told apart by IP address: another proxy with the same exit IP is not a change.
 
-- **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The **previous exit wins** if it passes, then `prefer_egress`, then the fastest, with `prefer_upstream_margin` in favor of an upstream.
+- **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The preferred egress is probed even if the proxy is new to the pool (so a client can get its address back after a pool restart). The **previous exit wins** if it passes, then `prefer_egress`, then the fastest, with `prefer_upstream_margin` in favor of an upstream.
 - **Loss.** The exit is probed every `LEASE_REPROBE_SECONDS`, and sooner after a failed request. It is lost after `LEASE_LOSS_FAILS` failed probes in a row, or when the proxy leaves the pool and its reserve, changes its exit IP or is banned, or the upstream goes down. A faster candidate is no reason to switch.
 - **`on_loss`.** A lost lease refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
 - **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so.

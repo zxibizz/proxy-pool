@@ -176,9 +176,10 @@ def _candidates(lease, avoid):
     found = {p.key: p for p in pool.values() if p.ok}
     for key, p in reserve.items():
         found.setdefault(key, p)
-    # Age and reliability filter newcomers only: the address the account already knows is always worth a probe
+    # Age and reliability filter newcomers only: an address the account already knows is always worth a probe
+    known = {lease.exit_id, lease.prefer_egress}
     proxies = [p for p in found.values()
-               if p.egress and (p.egress == lease.exit_id or now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL)
+               if p.egress and (p.egress in known or now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL)
                and p.egress_flip < now - DAY and not is_banned(p) and not avoid(p)]
     # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off
     proxies.sort(key=lambda p: (p.egress != lease.exit_id,
