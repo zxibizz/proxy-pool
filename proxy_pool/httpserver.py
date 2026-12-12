@@ -69,6 +69,9 @@ class Handler(BaseHTTPRequestHandler):
     """For Server only."""
 
     timeout = 10  # for writing the reply
+    # Python 3.12 rejects some request lines while this still applies, and its default, HTTP/0.9,
+    # would send the error without a status line and headers
+    default_request_version = ""
 
     def setup(self):
         super().setup()

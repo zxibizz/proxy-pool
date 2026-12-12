@@ -93,11 +93,11 @@ def request_api(server):
 
 
 def raw(server, request):
-    """Send bytes as they are, for requests that http.client would not produce; returns the status."""
+    """Send bytes as they are, for requests that http.client would not produce; returns the whole reply, up to the close."""
     with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
         conn.sendall(request)
         with conn.makefile("rb") as reply:
-            return int(reply.readline().split()[1])
+            return reply.read()
 
 
 @pytest.mark.parametrize("auth", [None, "", "Bearer", "Bearer wrong", f"Basic {TOKEN}", TOKEN, "Bearer \xff"])
@@ -179,7 +179,7 @@ def test_content_length(server, fake, monkeypatch, length, code):
     head = f"PUT /sessions/one HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n"
     if length is not None:
         head += f"Content-Length: {length}\r\n"
-    assert raw(server, (head + "\r\n").encode()) == code
+    assert int(raw(server, (head + "\r\n").encode()).split()[1]) == code
     assert fake.calls == []
 
 
@@ -198,8 +198,15 @@ def test_loop_does_not_answer(request_api, fake, loop, monkeypatch):
         release.set()
 
 
-def test_parser_errors_are_json(server, capsys):
-    assert raw(server, b"GET /sessions HTTP/9.9\r\n\r\n") == 505
+@pytest.mark.parametrize("line, status", [
+    (b"GET /sessions HTTP/9.9", 505), (b"GET /sessions HTTP/x", 400),
+    (b"GET /sessions extra HTTP/1.1", 400), (b"BREW /sessions", 400),
+])
+def test_parser_errors_are_json(server, line, status):
+    head, _, body = raw(server, line + b"\r\n\r\n").partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 %d " % status)
+    assert b"Content-Type: application/json" in head
+    assert "error" in json.loads(body)
 
 
 def test_log_line(request_api, fake, capsys):
