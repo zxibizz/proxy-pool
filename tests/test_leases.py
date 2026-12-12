@@ -6,14 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from proxy_pool import leases, state, upstream
+from proxy_pool import checker, leases, state, upstream
 from proxy_pool.upstream import Upstream
 
 URL = "https://target.example/ping"
 
 
 class Probe:
-    """Answers by target: latency (ok), None (failed) or an exception to raise. Records the probed targets.
+    """Answers by (target, url) or target: latency (ok), None (failed) or an exception to raise. Records the probed targets.
     `during` runs while a target is being probed; an unset `gate` holds every probe."""
 
     def __init__(self):
@@ -28,7 +28,7 @@ class Probe:
             self.during(target)
         if self.gate:
             await self.gate.wait()
-        answer = self.answers.get(target, 1.0)
+        answer = self.answers.get((target, url), self.answers.get(target, 1.0))
         if isinstance(answer, Exception):
             raise answer
         return SimpleNamespace(ok=answer is not None, status=200, latency=answer, colo="AMS", egress="", error="")
@@ -271,6 +271,22 @@ def test_put_new_probe_url_keeps_a_living_exit_when_nothing_passes(probe, clock,
     assert put(probe_url=OTHER)["reason"] == "" and target() is a  # tried again
 
 
+def test_recheck_keeps_the_exit_while_a_new_probe_url_is_out_of_reach(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put(on_loss="switch")
+    probe.answers = {(a, OTHER): None, (b, OTHER): None}
+    clock.now += 60
+    put(probe_url=OTHER, on_loss="switch")
+    for _ in range(2):
+        clock.now += 300
+        recheck()
+    lease = state.leases["s"]
+    assert (lease.state, lease.target, lease.generation, lease.fails) == ("active", a, 1, 0)
+    probe.answers = {(a, OTHER): 1.0}
+    assert put(probe_url=OTHER, on_loss="switch")["reason"] == "" and lease.selected_url == OTHER
+
+
 def test_put_new_probe_url_on_an_exit_lost_during_the_selection(probe, clock, old_proxy):
     a = old_proxy()
     put()
@@ -299,6 +315,33 @@ def test_previous_exit_wins_over_a_faster_and_a_preferred_one(probe, clock, old_
     view = put(prefer_egress=b.egress)
     assert target() is a
     assert (view["generation"], view["switches_today"]) == (1, 0)
+
+
+def test_previous_exit_is_probed_despite_age_and_reliability(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: None}
+    put()
+    del state.pool[a.key]
+    recheck()
+    again = old_proxy(egress=a.egress, added=clock.now, rel=0.1)  # back in the pool as an unproven newcomer
+    probe.answers = {again: 5.0, b: 0.1}
+    clock.now += 60
+    view = put()
+    assert target() is again
+    assert (view["generation"], view["switches_today"]) == (1, 0)
+
+
+def test_banned_exit_is_refused_and_lost(probe, clock, old_proxy):
+    a, b = old_proxy(), old_proxy()
+    probe.answers = {a: 0.5, b: 2.0}
+    put(on_loss="switch")
+    clock.now += 300
+    state.banned[checker.addr(a)] = time.time() + 3600  # still ok and in the pool: the ban alone must refuse it
+    assert leases.route("s") == ("refuse", None) and state.leases["s"].urgent
+    probe.calls.clear()
+    recheck()
+    assert a not in probe.calls and target() is b
+    assert state.leases["s"].reason == "switched: proxy banned for certificate substitution"
 
 
 def test_put_after_a_loss_obeys_the_switch_limit(probe, clock, old_proxy):

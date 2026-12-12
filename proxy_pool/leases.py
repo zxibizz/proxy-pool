@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from . import probe as probe_mod
 from . import upstream as upstream_mod
+from .checker import is_banned
 from .config import (
     LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MIN_AGE, LEASE_MIN_REL, LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT,
     LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
@@ -53,7 +54,7 @@ class Lease:
     exit_id: str | None = None  # the last exit, kept while there is none: the egress IP, or the target if unknown
     chosen_at: float = 0.0
     selected_at: float = 0.0  # last selection, successful or not
-    selected_url: str = ""  # probe_url the exit was last chosen for
+    selected_url: str = ""  # probe_url of the last completed selection; rechecks go by it
     urgent: bool = False  # to be rechecked out of schedule
     kicked_at: float = 0.0  # when route() last asked for that
     retry: tuple | None = None  # (why, label of the lost target): a switch deferred by the selection rate limit
@@ -170,9 +171,10 @@ def _candidates(lease, avoid):
     found = {p.key: p for p in pool.values() if p.ok}
     for key, p in reserve.items():
         found.setdefault(key, p)
+    # Age and reliability filter newcomers only: the address the account already knows is always worth a probe
     proxies = [p for p in found.values()
-               if p.egress and now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL
-               and p.egress_flip < now - DAY and not avoid(p)]
+               if p.egress and (p.egress == lease.exit_id or now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL)
+               and p.egress_flip < now - DAY and not is_banned(p) and not avoid(p)]
     # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off
     proxies.sort(key=lambda p: (p.egress != lease.exit_id,
                                 bool(lease.prefer_egress) and p.egress != lease.prefer_egress, p.score))
@@ -208,7 +210,7 @@ def _current(target):
 
 
 def _usable(proxy):
-    return proxy.ok or proxy.key in reserve
+    return not is_banned(proxy) and (proxy.ok or proxy.key in reserve)
 
 
 def _still_there(target, egress, egress_flip):
@@ -402,6 +404,8 @@ def _loss(lease):
     if current is None:
         return "proxy left the pool"
     lease.target = current
+    if is_banned(current):
+        return "proxy banned for certificate substitution"
     return "proxy changed its egress IP" if _moved(lease, current) else None
 
 
@@ -438,7 +442,8 @@ async def _recheck(lease):
             return
         why = _loss(lease)
         if why is None:
-            result = await _probe(lease.target, lease.probe_url)
+            # A new probe_url no exit has passed yet must not cost the lease its exit: check by the one it was chosen by
+            result = await _probe(lease.target, lease.selected_url)
             why = _loss(lease)  # the pool may have changed during the probe
             if why is None:
                 if result is not None and result.ok:
