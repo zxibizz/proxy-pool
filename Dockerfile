@@ -15,6 +15,8 @@ LABEL org.opencontainers.image.title="proxy-pool" \
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
     pip install --no-cache-dir --no-deps /wheels/*.whl
+# For STATE_FILE: a new volume mounted here takes this owner
+RUN mkdir /data && chown 65534:65534 /data
 USER 65534:65534
 EXPOSE 8080 9100
 # Shell form on purpose: METRICS_PORT is expanded when the check runs.

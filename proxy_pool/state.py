@@ -35,6 +35,7 @@ stats = {
     "dial_ok": 0, "dial_dead": 0, "dial_refused": 0, "dial_slow": 0, "dial_upstream": 0, "first_byte_fail": 0, "first_byte_retry": 0,
     "check_ok": 0, "check_fail": 0, "upstream_up": 0 if UPSTREAM else 1,
     "candidates": 0, "last_refresh": 0.0, "refresh_seconds": 0.0, "refreshing": 0,
+    "restoring": 0,  # 1 until the proxies restored from STATE_FILE have been checked once
     "active_conns": 0, "bytes_up": 0, "bytes_down": 0, "mitm_total": 0, "mitm_in_pool": 0, "suspect_checks": 0, "loop_tick": time.monotonic(),
 }
 source_ok: dict[str, int] = {}

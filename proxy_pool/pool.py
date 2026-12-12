@@ -12,7 +12,8 @@ from .util import log
 
 async def recheck_loop():
     while True:
-        await asyncio.sleep(RECHECK_SECONDS)
+        if not stats["restoring"]:  # proxies restored from STATE_FILE are checked at once
+            await asyncio.sleep(RECHECK_SECONDS)
         try:
             fail_reasons.clear()
             t0 = time.monotonic()
@@ -37,6 +38,8 @@ async def recheck_loop():
             log(f"recheck {time.monotonic() - t0:.0f}s: pool {alive()} alive of {len(pool)}{res}; fails: {top or '-'}")
         except Exception as e:
             log(f"recheck error: {e!r}")
+        finally:
+            stats["restoring"] = 0
 
 
 def alive():

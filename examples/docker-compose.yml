@@ -22,8 +22,15 @@ services:
       # Lease API, see "Session leases" in the README. Uncomment with the port above and the secrets below.
       # API_PORT: "8081"
       # API_TOKEN_FILE: /run/secrets/api_token
+      # Keep the pool and the leases across restarts, see "Persistence" in the README. Uncomment with both volume blocks.
+      # STATE_FILE: /data/state.json
     # secrets:
     #   - api_token
+    # volumes:  # state
+    #   - state:/data
+
+# volumes:  # state
+#   state:
 
 # The file must be readable by UID 65534. Create it next to this file: openssl rand -hex 32 > api-token
 # secrets:

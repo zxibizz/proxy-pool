@@ -84,7 +84,7 @@ def metrics_text():
     for d in ("up", "down"):
         g("proxy_pool_bytes_total", stats[f"bytes_{d}"], f'{{direction="{d}"}}', "counter")
     held = sorted(lease_snapshot(), key=lambda x: x.name)
-    for s in ("active", "lost", "unavailable"):
+    for s in ("active", "lost", "unavailable", "verifying"):
         g("proxy_pool_leases", sum(1 for x in held if x.state == s), f'{{state="{s}"}}')
     for x in held:  # NAME_RE leaves nothing to escape in a lease name
         g("proxy_pool_lease_generation", x.generation, f'{{name="{x.name}"}}')

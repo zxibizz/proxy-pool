@@ -7,6 +7,8 @@ metadata:
     app: proxy-pool
 spec:
   replicas: 1  # the pool and sticky sessions live in memory and are not shared between replicas
+  # strategy:  # state: the old pod saves the state before the new one starts
+  #   type: Recreate
   selector:
     matchLabels:
       app: proxy-pool
@@ -20,6 +22,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65534
         runAsGroup: 65534
+        # fsGroup: 65534  # state: makes the volume writable
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -50,10 +53,16 @@ spec:
             #   value: "8081"
             # - name: API_TOKEN_FILE
             #   value: /run/secrets/api/token
-          # volumeMounts:  # api
-          #   - name: api-token
+            # Keep the pool and the leases across restarts, see "Persistence" in the README; uncomment with every
+            # "state" block.
+            # - name: STATE_FILE
+            #   value: /data/state.json
+          # volumeMounts:  # api, state: keep the entries you need
+          #   - name: api-token  # api
           #     mountPath: /run/secrets/api
           #     readOnly: true
+          #   - name: state  # state
+          #     mountPath: /data
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -75,10 +84,13 @@ spec:
               port: metrics
             periodSeconds: 30
             timeoutSeconds: 5
-      # volumes:  # api
-      #   - name: api-token
+      # volumes:  # api, state: keep the entries you need
+      #   - name: api-token  # api
       #     secret:
       #       secretName: proxy-pool-api
+      #   - name: state  # state
+      #     persistentVolumeClaim:
+      #       claimName: proxy-pool-state
 ---
 apiVersion: v1
 kind: Service
@@ -102,3 +114,15 @@ spec:
     # - name: api  # inside the cluster only: plain HTTP, never expose it further
     #   port: 8081
     #   targetPort: api
+# ---  # state
+# apiVersion: v1
+# kind: PersistentVolumeClaim
+# metadata:
+#   name: proxy-pool-state
+#   labels:
+#     app: proxy-pool
+# spec:
+#   accessModes: [ReadWriteOnce]
+#   resources:
+#     requests:
+#       storage: 64Mi

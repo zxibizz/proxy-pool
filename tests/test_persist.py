@@ -1,0 +1,374 @@
+"""STATE_FILE: what is saved and restored, the file itself, and restored leases waiting for their exit."""
+
+import asyncio
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+
+from proxy_pool import leases, persist, pool, state
+from tests.test_leases import URL, clock, make_upstream, old_proxy, probe, put, recheck, slow  # noqa: F401
+
+
+@pytest.fixture
+def path(tmp_path):
+    return str(tmp_path / "state.json")
+
+
+def restart(path):
+    """Save, forget everything, load: what a restart of the process does."""
+    assert persist.save(path)
+    state.pool.clear()
+    state.reserve.clear()
+    state.banned.clear()
+    state.leases.clear()
+    state.probe_times.clear()
+    assert persist.load(path)
+
+
+def checked(*proxies):
+    """The restored proxies pass the first check."""
+    for p in proxies:
+        state.pool[p.key].ok = True
+    state.stats["restoring"] = 0
+
+
+def lease(name="s"):
+    return state.leases[name]
+
+
+def test_round_trip(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy(rel=0.9, egress_flip=123.5, latency=0.7)
+    p.cx, p.passes, p.served, p.fails, p.check_fails = -0.25, 12, 3, 2, 1
+    banned_until = time.time() + 100
+    state.banned.update({"192.0.2.9:80": banned_until, "192.0.2.10:80": time.time() - 1})
+    put("s", prefer_egress=p.egress, ttl=900, on_loss="switch", max_switches_per_day=7)
+    before = lease()
+    before.switches = [time.time() - 10]
+    before.generation = 5
+    restart(path)
+
+    q = state.pool[p.key]
+    for key in persist.PROXY_FIELDS:
+        assert getattr(q, key) == getattr(p, key), key
+    assert (q.ok, q.fails, q.check_fails) == (False, 0, 0)
+    assert state.banned == {"192.0.2.9:80": banned_until}
+    after = lease()
+    assert after is not before and after.target is q and after.state == "verifying"
+    for key in persist.LEASE_PARAMS + persist.LEASE_STATE:
+        if key not in ("state", "reason"):
+            assert getattr(after, key) == getattr(before, key), key
+    assert state.stats["restoring"] == 1
+
+
+def test_file_is_private_and_replaced_atomically(path, tmp_path, make_proxy, monkeypatch, capsys):
+    make_proxy()
+    old = os.umask(0)
+    try:
+        assert persist.save(path)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    with open(path) as f:
+        saved = f.read()
+    assert json.loads(saved)["version"] == 1
+
+    def fail(source, target):
+        raise OSError("disk full")
+
+    make_proxy()
+    monkeypatch.setattr(persist.os, "replace", fail)
+    assert not persist.save(path)
+    assert "disk full" in capsys.readouterr().out
+    with open(path) as f:
+        assert f.read() == saved
+    assert os.listdir(tmp_path) == ["state.json"]
+
+
+def test_missing_directory_only_logs(tmp_path, capsys):
+    assert not persist.save(str(tmp_path / "none" / "state.json"))
+    assert "cannot write" in capsys.readouterr().out
+
+
+def test_no_file_is_silent(path, capsys):
+    assert not persist.load(path)
+    assert capsys.readouterr().out == ""
+
+
+def _damaged(data, change):
+    if change == "junk":
+        return "{not json"
+    if change == "nan":
+        data["proxies"][0]["rel"] = float("nan")
+    elif change == "version":
+        data["version"] = 2
+    elif change == "extra top":
+        data["token"] = "x"
+    elif change == "extra lease field":
+        data["leases"][0]["token"] = "x"
+    elif change == "missing proxy field":
+        del data["proxies"][0]["rel"]
+    elif change == "port":
+        data["proxies"][0]["port"] = "80"
+    elif change == "probe_url":
+        data["leases"][0]["probe_url"] = "http://target.example/"
+    elif change == "state":
+        data["leases"][0]["state"] = "deleted"
+    elif change == "not an object":
+        data = []
+    elif change == "twice":
+        data["leases"] *= 2
+    return json.dumps(data)
+
+
+@pytest.mark.parametrize("change", ["junk", "nan", "version", "extra top", "extra lease field", "missing proxy field",
+                                    "port", "probe_url", "state", "not an object", "twice"])
+def test_damaged_file_starts_empty(path, probe, old_proxy, capsys, change):  # noqa: F811
+    old_proxy()
+    put()
+    persist.save(path)
+    with open(path) as f:
+        data = json.load(f)
+    with open(path, "w") as f:
+        f.write(_damaged(data, change))
+    state.pool.clear()
+    state.leases.clear()
+    assert not persist.load(path)
+    assert not state.pool and not state.leases and not state.stats["restoring"]
+    assert "ignoring" in capsys.readouterr().out
+
+
+def test_expired_lease_is_dropped(path, probe, old_proxy):  # noqa: F811
+    old_proxy()
+    put()
+    put("t")
+    persist.save(path)
+    with open(path) as f:
+        data = json.load(f)
+    data["leases"][0]["expires"] = time.time() - 1
+    with open(path, "w") as f:
+        json.dump(data, f)
+    state.leases.clear()
+    assert persist.load(path)
+    assert list(state.leases) == ["t"]
+
+
+def test_config_changes_do_not_reject_the_file(path, probe, make_upstream, monkeypatch):  # noqa: F811
+    u = make_upstream()
+    put(upstreams=["vpn-a"], ttl=7200)
+    persist.save(path)
+    monkeypatch.setattr(persist.upstream_mod, "UPSTREAMS", [])
+    monkeypatch.setattr(persist, "LEASE_TTL_MAX", 600)
+    monkeypatch.setattr(leases, "LEASE_TTL_MAX", 600)
+    state.leases.clear()
+    assert persist.load(path)
+    assert (lease().ttl, lease().upstreams, lease().target) == (600, ["vpn-a"], None)
+    recheck()
+    assert (lease().state, u.name) == ("lost", "vpn-a")
+
+
+def test_restored_proxies_are_out_of_rotation_and_keep_their_age(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy()
+    restart(path)
+    q = state.pool[p.key]
+    assert not q.ok and q.added == p.added and pool.alive() == 0
+    put()
+    assert not probe.calls
+    checked(q)
+    put("t")
+    assert probe.calls == [q]  # old enough for a lease right away
+
+
+def test_first_recheck_does_not_wait(path, make_proxy, monkeypatch):
+    p = make_proxy()
+    restart(path)
+
+    async def check_many(proxies, **kwargs):
+        for q in proxies:
+            q.ok = True
+
+    async def run():
+        task = asyncio.create_task(pool.recheck_loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    monkeypatch.setattr(pool, "check_many", check_many)
+    asyncio.run(run())
+    assert state.pool[p.key].ok and not state.stats["restoring"]
+
+
+def test_lease_exits_are_checked_first_and_one_in_reserve_is_saved(path, probe, old_proxy):  # noqa: F811
+    old_proxy()
+    spare = old_proxy(score=0.1)
+    put()
+    state.reserve[spare.key] = state.pool.pop(spare.key)
+    assert lease().target is spare
+    restart(path)
+    assert next(iter(state.pool)) == spare.key and lease().target.key == spare.key
+
+
+def test_verifying_refuses_until_the_exit_is_checked(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy()
+    put()
+    generation = lease().generation
+    restart(path)
+    probe.calls.clear()
+    assert leases.route("s") == ("refuse", None)
+    assert leases.get("s")["state"] == "verifying"
+    assert slow()["reason"] == "not switched: the lease is verifying its exit"
+    recheck()
+    assert not probe.calls and lease().state == "verifying"
+    checked(p)
+    recheck()
+    q = state.pool[p.key]
+    assert probe.calls == [q] and leases.route("s") == ("proxy", q)
+    view = leases.get("s")
+    assert (view["state"], view["generation"], view["exit"], view["reason"]) == ("active", generation, p.egress, "")
+    assert view["switches_today"] == 0
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+@pytest.mark.parametrize("change", ["egress", "flip", "probe", "check", "gone"])
+def test_exit_not_confirmed(path, probe, old_proxy, clock, on_loss, change):  # noqa: F811
+    p, other = old_proxy(score=0.1), old_proxy()
+    probe.answers = {p: 0.1}
+    put(on_loss=on_loss)
+    assert lease().target is p
+    clock.now += 100
+    restart(path)
+    q = state.pool[p.key]
+    checked(p, other)
+    if change == "egress":
+        q.egress = "192.0.2.50"
+    elif change == "flip":
+        q.egress_flip = clock.now
+    elif change == "probe":
+        probe.answers = {q: None}
+    elif change == "check":
+        q.ok, q.check_fails = False, 1
+    else:
+        del state.pool[p.key]
+    recheck()
+    if on_loss == "refuse":
+        assert (lease().state, lease().target) == ("lost", None)
+        assert leases.route("s") == ("refuse", None)
+    else:
+        assert lease().state == "active" and lease().target is state.pool[other.key]
+        assert lease().generation == 2
+
+
+def test_switch_waits_for_the_restored_pool(path, probe, old_proxy, clock):  # noqa: F811
+    p, other = old_proxy(score=0.1), old_proxy()
+    probe.answers = {p: 0.1}
+    put(on_loss="switch")
+    clock.now += 100
+    restart(path)
+    q = state.pool[p.key]
+    q.check_fails = 1
+    recheck()
+    assert lease().state == "verifying" and leases.route("s") == ("refuse", None)
+    checked(other)
+    clock.now += 2
+    recheck()
+    assert lease().target is state.pool[other.key]
+
+
+def test_put_on_verifying_selects_as_on_lost(path, probe, old_proxy, clock):  # noqa: F811
+    p, fast, preferred = old_proxy(score=0.1), old_proxy(), old_proxy()
+    probe.answers = {p: 0.1}
+    put()
+    clock.now += 100
+    restart(path)
+    checked(fast, preferred)  # the previous exit has not been checked yet
+    probe.answers = {state.pool[fast.key]: 0.1}
+    view = put(prefer_egress=preferred.egress)
+    assert view["state"] == "active" and lease().target is state.pool[preferred.key]
+    assert view["generation"] == 2
+
+
+def test_verification_obeys_the_probe_budget(path, probe, old_proxy, clock, monkeypatch):  # noqa: F811
+    p = old_proxy()
+    put()
+    restart(path)
+    checked(p)
+    monkeypatch.setattr(leases, "LEASE_MAX_PROBES_PER_MINUTE", 1)
+    state.probe_times.append(clock.now)
+    probe.calls.clear()
+    recheck()
+    assert not probe.calls and lease().state == "verifying" and lease().verify_at == clock.now + 60
+
+
+def test_verifying_survives_a_second_restart(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy()
+    put()
+    restart(path)
+    restart(path)
+    assert lease().state == "verifying" and lease().target is state.pool[p.key]
+
+
+@pytest.mark.parametrize("egress, result", [("192.0.2.1", "active"), ("192.0.2.77", "lost")])
+def test_upstream_exit(path, probe, make_upstream, egress, result):  # noqa: F811
+    u = make_upstream()
+    u.gen = 1
+    put(upstreams=["vpn-a"])
+    restart(path)
+    assert lease().target is u
+    u.up, u.gen, u.egress = False, 0, ""  # not probed yet after the start
+    recheck()
+    assert lease().state == "verifying"
+    u.up, u.gen, u.egress = True, 1, egress
+    recheck()
+    assert lease().state == result
+
+
+def test_upstream_down_after_the_start(path, probe, make_upstream):  # noqa: F811
+    u = make_upstream()
+    put(upstreams=["vpn-a"])
+    restart(path)
+    u.up, u.down_total = False, 1
+    recheck()
+    assert lease().state == "lost"
+
+
+def test_lease_loop_verifies_without_waiting_for_a_round(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy()
+    put()
+    restart(path)
+
+    async def run():
+        task = asyncio.create_task(leases.lease_loop())
+        await asyncio.sleep(0.05)
+        assert lease().state == "verifying"
+        checked(p)
+        async with asyncio.timeout(5):
+            while lease().state != "active":
+                await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_saves_and_exits(tmp_path, signum):
+    sources = tmp_path / "sources.txt"
+    sources.write_text("")
+    saved = tmp_path / "state.json"
+    env = os.environ | {"SOURCES_FILE": str(sources), "UPSTREAMS": "", "UPSTREAM": "", "LISTEN_PORT": "0",
+                        "METRICS_PORT": "0", "STATE_FILE": str(saved), "STATE_SAVE_SECONDS": "3600"}
+    process = subprocess.Popen([sys.executable, "-u", "-m", "proxy_pool"], env=env, cwd=tmp_path,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert "start:" in process.stdout.readline()
+        process.stdout.readline()  # the empty source list has been read: the loop is running
+        assert not saved.exists()
+        process.send_signal(signum)
+        output = process.communicate(timeout=10)[0]
+    finally:
+        process.kill()
+    assert process.returncode == 0, output
+    assert json.loads(saved.read_text())["version"] == 1

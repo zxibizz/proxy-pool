@@ -73,6 +73,9 @@ LEASE_TTL_MAX = env("LEASE_TTL_MAX", 86400)
 MAX_SESSIONS = env("MAX_SESSIONS", 32)
 LEASE_MIN_SELECT_INTERVAL = env("LEASE_MIN_SELECT_INTERVAL", 60)  # per lease, between two selections
 LEASE_MAX_PROBES_PER_MINUTE = env("LEASE_MAX_PROBES_PER_MINUTE", 120)  # all leases together; 0: no cap
+# The pool, the bans and the leases are saved here and restored at start (persist.py). Empty: off.
+STATE_FILE = env("STATE_FILE", "")
+STATE_SAVE_SECONDS = max(1, env("STATE_SAVE_SECONDS", 60))
 # HTTPS only: a password, cookie or token must not go in clear text through a third-party proxy.
 ALLOWED_PORTS = {int(x) for x in env("ALLOWED_PORTS", "443").split(",") if x.strip()}
 

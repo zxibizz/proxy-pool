@@ -25,6 +25,7 @@ TTL_MIN = 60
 LIMIT_REACHED = "max_switches_per_day reached"
 NO_EXIT = "no exit passed the probe"
 NO_BUDGET = "probe budget exhausted"
+VERIFY_POLL = 1.0  # how often a restored lease looks whether its exit has been checked
 _wake = None  # asyncio.Event of lease_loop: out-of-schedule recheck
 
 
@@ -45,7 +46,9 @@ class Lease:
     ttl: int = LEASE_TTL
 
     target: Proxy | Upstream | None = None
-    state: str = "unavailable"  # "active", "lost" or "unavailable"; "deleted" in a reply to a request that outlived it
+    # "active", "lost", "unavailable" or "verifying" (restored by persist.py, refuses until the exit is seen again);
+    # "deleted" in a reply to a request that outlived it
+    state: str = "unavailable"
     generation: int = 0  # +1 on every change of exit
     since: float = 0.0  # when the current exit was first taken
     latency: float | None = None
@@ -62,6 +65,8 @@ class Lease:
     urgent: bool = False  # to be rechecked out of schedule
     kicked_at: float = 0.0  # when route() last asked for that
     retry: tuple | None = None  # (why, label of the lost target): a switch deferred by the selection rate limit
+    verify_at: float = 0.0  # when a "verifying" lease is looked at again
+    lost_why: str = ""  # verification failed, the switch waits for the restored pool to be checked
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -298,6 +303,7 @@ async def _select(lease, avoid=lambda target: False):
 def _assign(lease, chosen, reason="", state="unavailable"):
     """Take the chosen exit, or leave the lease without one in `state`."""
     lease.retry = None
+    lease.lost_why = ""
     lease.fails = 0
     lease.reason = reason
     lease.selected_url = lease.probe_url
@@ -397,6 +403,8 @@ def delete(name):
 
 
 def _slow_refusal(lease):
+    if lease.state == "verifying":
+        return "not switched: the lease is verifying its exit"
     if lease.state != "active":
         return f"not switched: the lease is {lease.state}, put it again"
     left = lease.since + lease.min_switch_seconds - time.time()
@@ -465,19 +473,77 @@ async def _switch(lease, why, label):
 
 
 async def _lose(lease, why):
-    label = _label(lease.target)
-    log(f"lease {lease.name}: lost exit {lease.egress or '?'} via {label}: {why}")
+    label = _label(lease.target) if lease.target else ""  # none: the exit of a restored lease did not come back
+    lease.lost_why = ""
+    log(f"lease {lease.name}: lost exit {lease.egress or '?'} via {label or '?'}: {why}")
     lease.target, lease.state, lease.latency, lease.colo = None, "lost", None, None  # refuse while selecting
     lease.reason = why
     if lease.on_loss == "switch":
         await _switch(lease, why, label)
 
 
+def _unconfirmed(lease):
+    """Why the exit of a restored lease cannot be taken back; "" if it can be probed, None if it is too early to tell:
+    the pool has not checked the proxy, or no probe of the upstream has passed, since the start."""
+    target = lease.target
+    if target is None:
+        return "the exit was not restored"
+    if isinstance(target, Upstream):
+        if not (target.up and target.gen):
+            # The VPN may still be connecting: no verdict before the restored pool is checked
+            return "upstream is down" if target.down_total and not stats["restoring"] else None
+        current = target
+        moved = bool(lease.egress) and current.egress != lease.egress
+    else:
+        current = _current(target)
+        if current is None:
+            return "proxy left the pool"
+        if is_banned(current):
+            return "proxy banned for certificate substitution"
+        if not current.ok:
+            return "proxy failed its check" if current.check_fails else None
+        moved = current.egress != lease.egress or current.egress_flip > lease.chosen_at
+    lease.target = current
+    return "the exit changed its egress IP" if moved else ""
+
+
+async def _verify(lease):
+    """A restored lease: take the same exit back if it is seen again with the same egress IP and reaches the target."""
+    lease.verify_at = time.time() + VERIFY_POLL
+    why = lease.lost_why or _unconfirmed(lease)
+    if why is None:
+        return
+    if not why:
+        if not _grant(1):
+            lease.verify_at = max(lease.verify_at, _budget_free_at())
+            return
+        target = lease.target
+        seen = (target.egress, getattr(target, "egress_flip", 0.0))
+        result = await _probe(target, lease.selected_url or lease.probe_url)
+        if leases.get(lease.name) is not lease:
+            return
+        if result is not None and result.ok and _still_there(target, *seen):
+            lease.state, lease.latency, lease.colo = "active", result.latency, result.colo
+            lease.fails, lease.reason = 0, ""
+            log(f"lease {lease.name}: exit {lease.egress or '?'} via {_label(target)} verified after the restart")
+            return
+        why = "probe failed after the restart"
+    if lease.on_loss == "switch" and stats["restoring"]:
+        lease.lost_why = why  # there is little to choose from yet
+        return
+    await _lose(lease, why)
+
+
 async def _recheck(lease):
     async with lease.lock:
         if leases.get(lease.name) is not lease:
             return
+        if lease.state == "verifying":
+            await _verify(lease)
+            return
         if lease.retry and lease.on_loss == "switch":
+            if stats["restoring"]:
+                return
             await _switch(lease, *lease.retry)
             return
         if lease.state != "active":
@@ -501,15 +567,20 @@ async def _recheck(lease):
 
 
 def _retry_at(lease):
-    """When the switch deferred by the selection rate limit or the probe budget is due, or None."""
+    """When a restored lease is to be looked at, or the switch deferred by the selection rate limit or the probe budget
+    is due; None for neither."""
+    if lease.state == "verifying":
+        return lease.verify_at
     if not (lease.retry and lease.on_loss == "switch"):
         return None
+    if stats["restoring"]:
+        return time.time() + VERIFY_POLL  # not before the restored pool is checked
     return max(lease.selected_at + LEASE_MIN_SELECT_INTERVAL, _budget_free_at())
 
 
 async def recheck_leases(due_only=False):
     """One round: drop the expired leases, probe the exit of every active one. With due_only, take just the leases
-    marked by kick() and those whose deferred switch is due."""
+    marked by kick(), the restored ones being verified and those whose deferred switch is due."""
     _expire()
     now = time.time()
     current = [x for x in leases.values()

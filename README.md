@@ -148,7 +148,7 @@ chromium --proxy-server=http://pool:8090
 - It speaks HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
 - Every connection goes where the [login `<lease>:lease`](#send-traffic-through-a-lease) would take it on the main port: through the current exit of the lease, so after the exit changes, new connections use the new one.
 - Without an `active` lease, or while its exit is out of rotation or has changed its address, the connection is refused (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. Either way no other proxy is tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
-- The port does not create the lease: `PUT` it through the API first. Traffic does not extend its `ttl`, and leases live in memory, so your program has to `GET` it regularly and `PUT` it again after a restart of the pool.
+- The port does not create the lease: `PUT` it through the API first. Traffic does not extend its `ttl`, so your program has to `GET` it regularly. Without [`STATE_FILE`](#persistence) leases live in memory: `PUT` it again after a restart of the pool.
 - The client must not go around the proxy on an error. Where a leak of your own address matters, also block its direct route to the internet.
 
 ### Refusals
@@ -258,7 +258,7 @@ The reply describes the lease:
 | Field | Meaning |
 |---|---|
 | `name` | Name of the lease |
-| `state` | `active`: traffic goes through `exit`. `lost`: the exit was lost, or the switch limit is reached. `unavailable`: no exit passed the probe. `deleted`: the lease was deleted while the request was waiting |
+| `state` | `active`: traffic goes through `exit`. `lost`: the exit was lost, or the switch limit is reached. `unavailable`: no exit passed the probe. `verifying`: restored after a restart, traffic is refused until the exit is confirmed (see [Persistence](#persistence)); `exit` is the one being verified. `deleted`: the lease was deleted while the request was waiting |
 | `exit` | Exit IP, `null` without an exit |
 | `via` | `proxy` or `upstream`, `null` without an exit |
 | `upstream` | Name of the upstream that is the exit, otherwise `null` |
@@ -320,13 +320,40 @@ Exits change rarely on purpose. Exits are told apart by IP address: another prox
 - **New `probe_url`.** The current exit is kept if it reaches the new target. If nothing reaches it, the old exit stays and `reason` says so.
 - **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
 
-Leases live in memory and do not survive a restart.
+Leases live in memory and do not survive a restart, unless [`STATE_FILE`](#persistence) is set.
 
 ### Probes
 
 A probe is an anonymous `GET` of `probe_url` through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
 
 `probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
+
+## Persistence
+
+By default everything lives in memory: after a restart the pool is collected anew, which takes a while, leases have no candidates until proxies are `LEASE_MIN_AGE` old, and the leases themselves are gone. Set `STATE_FILE` to a path on storage that outlives the process to keep them. The file is written every `STATE_SAVE_SECONDS` and on `SIGTERM` or `SIGINT`; after a hard kill the last periodic copy is restored.
+
+| Saved | Not saved |
+|---|---|
+| Pooled proxies with their latency, reliability, exit IP and age | Counters of consecutive failures |
+| Certificate bans | The API token |
+| Leases: settings (including `probe_url`), exit, state, `generation`, history of switches, expiry | Sticky sessions, client domains, statistics, the reserve (except proxies that are a lease's exit) |
+
+Nothing restored is trusted as it is:
+
+- A restored proxy is out of rotation until it passes a check. These checks start at once. It keeps its age, so it can serve a lease right away.
+- A restored lease that had an exit is `verifying` and refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). It becomes `active` again, with the same `generation`, once the exit has passed a check, still has the same exit IP and passes a probe. Otherwise the exit is lost and `on_loss` applies. A `PUT` meanwhile selects an exit at once, as for a `lost` lease, so only `GET` a lease if you want to keep its exit.
+- Expired leases and bans are dropped.
+
+The file is replaced atomically and readable by its owner only; keep it private, since `probe_url` may carry secrets of yours. A file that cannot be read (damaged, or of another format version) is logged and ignored, and a failure to write is logged without stopping the pool. One file belongs to one instance: run a single replica.
+
+In the container image `/data` belongs to the user of the image, so a volume mounted there is writable:
+
+```bash
+docker run -d --name proxy-pool -v proxy-pool-state:/data -e STATE_FILE=/data/state.json \
+  -p 127.0.0.1:8080:8080 ghcr.io/zxibizz/proxy-pool
+```
+
+The [Compose file](examples/docker-compose.yml) and the [Kubernetes manifest](examples/kubernetes/proxy-pool.yaml) have commented `state` blocks. On Kubernetes use a `ReadWriteOnce` volume with `fsGroup: 65534` and the `Recreate` strategy, so that the old pod saves the state before the new one reads it.
 
 ## How it works
 
@@ -388,7 +415,7 @@ Everything is set through environment variables. Durations are in seconds.
 |---|---|---|
 | `TLS_CHECK_HOSTS` | `github.com,www.wikipedia.org` | Domains for the extra handshake, one picked at random per check |
 | `TLS_CHECK_RECENT` | `3` | Also check pooled proxies against this many of your clients' most frequent domains of the last hour. `0` to disable |
-| `MITM_BAN_SECONDS` | `86400` | How long a certificate forger stays banned (not across restarts) |
+| `MITM_BAN_SECONDS` | `86400` | How long a certificate forger stays banned (across restarts only with `STATE_FILE`) |
 
 ### Client requests
 
@@ -461,6 +488,13 @@ Everything is set through environment variables. Durations are in seconds.
 | `LEASE_MIN_SELECT_INTERVAL` | `60` | Minimum pause between two selections for one lease |
 | `LEASE_MAX_PROBES_PER_MINUTE` | `120` | Probes of all leases together in any 60 seconds. `0`: no cap |
 
+### Persistence
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `STATE_FILE` | empty | File that keeps the pool, the bans and the leases [across restarts](#persistence). Empty: off |
+| `STATE_SAVE_SECONDS` | `60` | How often the file is written |
+
 ## Endpoints
 
 Served on `METRICS_PORT`:
@@ -504,7 +538,7 @@ See [`examples/docker-compose.yml`](examples/docker-compose.yml).
 kubectl apply -f examples/kubernetes/proxy-pool.yaml
 ```
 
-The [manifest](examples/kubernetes/proxy-pool.yaml) runs one non-root replica with a read-only root filesystem and a ClusterIP Service. The pool and its sessions live in memory, so scale with care: replicas do not share them. Clients in the cluster use `http://proxy-pool:8080`.
+The [manifest](examples/kubernetes/proxy-pool.yaml) runs one non-root replica with a read-only root filesystem and a ClusterIP Service. The pool and its sessions live in memory ([`STATE_FILE`](#persistence) keeps the pool and the leases across restarts), so scale with care: replicas do not share them. Clients in the cluster use `http://proxy-pool:8080`.
 
 ### From source
 
