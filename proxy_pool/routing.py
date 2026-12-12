@@ -3,10 +3,11 @@ import math
 import random
 import time
 
+from . import leases
 from .checker import norm, verify_later
 from .config import DIAL_ATTEMPTS, DIAL_TIMEOUT, FIRST_BYTE_TIMEOUT, IDLE_TIMEOUT, PICK_TOP_MIN, PICK_TOP_SHARE
-from .dial import dial
-from .errors import Dead, Refused, Slow, UpstreamDown
+from .dial import dial, open_upstream
+from .errors import Dead, LeaseRefused, Refused, Slow, UpstreamDown
 from .faults import note_drop, note_fault, suspend_fail
 from .pool import alive, host_excess
 from .state import pool, stats, sticky
@@ -88,6 +89,7 @@ class Attempt:
         self.u = None  # upstream of the current tunnel (holds u.conns until release)
         self.downs = 0  # u.downs when the current tunnel opened; if it dropped since, timing and failures don't count
         self.dial_time = 0.0  # how long opening the tunnel through the last successful proxy took
+        self.leased = False  # a lease chose the exit: this request never goes anywhere else
 
     def hold(self, u):
         self.release()
@@ -123,8 +125,51 @@ class Attempt:
                 note_fault(p, u, downs, t, suspend=True)
 
 
+def lease_route(session):
+    """What the lease named by the session key (the part before "#") says, see leases.route. ("none", None) also when
+    an explicit egress= pin differs from the lease's exit: the pin wins and the request is routed without the lease."""
+    if not session:
+        return "none", None
+    via, target = leases.route(session.partition("#")[0])
+    pin = session.partition("#egress=")[2]
+    if pin and via != "none" and (via == "refuse" or target.egress != pin):
+        return "none", None
+    return via, target
+
+
 async def connect_via_pool(host, port, session, att):
-    """Opens a tunnel to host:port through the pool, failing over on errors. Returns (reader, writer, proxy)."""
+    """Opens a tunnel to host:port: through the exit of the session's lease, otherwise through the pool, failing over
+    on errors. Returns (reader, writer, proxy); the proxy is None when a lease exits through an upstream directly."""
+    if att.leased:  # asked again after a silent exit: no other exit may carry this request
+        leases.kick()
+        raise ConnectionError("the leased exit did not reply")
+    via, target = lease_route(session)
+    if via == "none":
+        try:
+            r, w, p = await dial_through(host, port, att, lambda tried: pick(tried, session))
+        except ConnectionError:
+            if not pool or not alive():
+                stats["requests_no_pool"] += 1
+            raise
+        if session:
+            sticky[session] = (p.key, time.monotonic())
+        return r, w, p
+    if via == "refuse":
+        stats["lease_refused"] += 1
+        raise LeaseRefused("the lease of this session has no exit")
+    att.leased = True
+    stats["lease_requests"] += 1
+    try:
+        if via == "upstream":
+            return await dial_upstream(target, host, port, att)
+        return await dial_through(host, port, att, lambda tried: None if target.key in tried else target)
+    except ConnectionError:
+        leases.kick()
+        raise
+
+
+async def dial_through(host, port, att, choose):
+    """A tunnel through the proxy that choose(keys already tried) returns, until one opens or there is none left."""
     tried = att.tried
     last = "no live proxies"
     while len(tried) < DIAL_ATTEMPTS:
@@ -136,7 +181,7 @@ async def connect_via_pool(host, port, session, att):
                     stats["dial_upstream"] += 1
                 last = "no live upstream" if not att.skip else last
                 break
-        p = pick(tried, session)
+        p = choose(tried)
         if p is None:
             break
         tried.add(p.key)
@@ -172,12 +217,33 @@ async def connect_via_pool(host, port, session, att):
         att.downs = downs
         att.dial_time = time.monotonic() - t0
         p.uses += 1
-        if session:
-            sticky[session] = (p.key, time.monotonic())
         return r, w, p
-    if not pool or not alive():
-        stats["requests_no_pool"] += 1
     raise ConnectionError(last)
+
+
+async def dial_upstream(u, host, port, att):
+    """A tunnel to host:port through upstream u alone, the exit of a lease. Returns (reader, writer, None)."""
+    t0 = time.monotonic()
+    downs = u.downs
+    try:
+        async with asyncio.timeout(DIAL_TIMEOUT):
+            r, w = await open_upstream(u, host, port)
+    except UpstreamDown as e:
+        stats["dial_upstream"] += 1
+        u.counts["dial_upstream"] += 1
+        raise ConnectionError(str(e))
+    except TimeoutError:
+        stats["dial_slow"] += 1
+        raise ConnectionError(f"upstream {u.name}: connect timeout")
+    except OSError as e:
+        stats["dial_refused"] += 1
+        raise ConnectionError(f"upstream {u.name}: {e}")
+    stats["dial_ok"] += 1
+    u.counts["dial_ok"] += 1
+    att.hold(u)
+    att.downs = downs
+    att.dial_time = time.monotonic() - t0
+    return r, w, None
 
 
 async def read_first(cr):
@@ -215,7 +281,8 @@ async def tunnel(cr, cw, host, port, session, ur, uw, p, att):
             break
         except Exception:
             stats["first_byte_fail"] += 1
-            att.suspect(p, att.u, att.downs)
+            if p is not None:
+                att.suspect(p, att.u, att.downs)
             att.release()
             close(uw)
             try:
@@ -227,9 +294,10 @@ async def tunnel(cr, cw, host, port, session, ur, uw, p, att):
     # Time to the server's first reply: tunnel setup + ClientHello -> first byte (excluding waiting for the client).
     # The score gets the excess over what is expected for this site; if the VPN dropped meanwhile, time is ignored.
     sample = att.dial_time + time.monotonic() - t_send
-    p.client_ok(host_excess(norm(host), p, sample) if att.clean() else None)
-    p.served += 1
-    p.fails = 0
+    if p is not None:  # no proxy to account for when the lease exits through an upstream
+        p.client_ok(host_excess(norm(host), p, sample) if att.clean() else None)
+        p.served += 1
+        p.fails = 0
     att.succeeded()
     stats["requests_ok"] += 1
     stats["bytes_up"] += len(hello)
@@ -243,13 +311,13 @@ async def tunnel(cr, cw, host, port, session, ur, uw, p, att):
         # The client sent under 100 bytes after ClientHello and left: the handshake never finished (honest TLS goes on
         # with Finished and a request), e.g. the client rejected a forged certificate. Check the proxy on this domain
         # (ban only if the domain's certificate is genuine through another proxy, see domain_good).
-        if box[0] < 100 and time.monotonic() - t0 < 15 and ip_literal(norm(host)) is None:
+        if p is not None and box[0] < 100 and time.monotonic() - t0 < 15 and ip_literal(norm(host)) is None:
             verify_later(p, host, port)
 
     def server_done():
         # The proxy side finished first: a connection reset, or EOF without a single reply byte although the client
         # had already sent a request, is a drop. It affects reliability after an upstream probe (the VPN may be why).
-        if box[3] or (box[1] == 0 and box[0] >= 100):
+        if p is not None and (box[3] or (box[1] == 0 and box[0] >= 100)):
             note_drop(p, u, downs)
 
     await relay(cr, cw, ur, uw, box, client_done, server_done)

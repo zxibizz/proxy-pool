@@ -5,6 +5,7 @@ import re
 
 from .checker import note_host
 from .config import ALLOWED_PORTS, HANDSHAKE_TIMEOUT, MAX_CONNS
+from .errors import LeaseRefused
 from .routing import Attempt, connect_via_pool, sticky_key, tunnel
 from .state import stats
 from .util import close, ip_literal
@@ -75,7 +76,7 @@ async def handle_http(first, cr, cw):
         try:
             ur, uw, p = await connect_via_pool(host, port, session, att)
         except ConnectionError as e:
-            stats["requests_fail"] += 1
+            stats["requests_denied" if isinstance(e, LeaseRefused) else "requests_fail"] += 1
             http_reply(cw, "502 Bad Gateway", f"proxy-pool: {e}")
             return
         try:
@@ -172,8 +173,8 @@ async def handle_socks5(cr, cw):
     att = Attempt()
     try:
         ur, uw, p = await connect_via_pool(host, port, session, att)
-    except ConnectionError:
-        stats["requests_fail"] += 1
+    except ConnectionError as e:
+        stats["requests_denied" if isinstance(e, LeaseRefused) else "requests_fail"] += 1
         cw.write(b"\x05\x04\x00\x01" + b"\x00" * 6)
         return
     try:

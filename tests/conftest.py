@@ -52,6 +52,7 @@ def no_network(monkeypatch):
 
     monkeypatch.setattr(checker, "dial", refuse)
     monkeypatch.setattr(routing, "dial", refuse)
+    monkeypatch.setattr(routing, "open_upstream", refuse)
 
 
 @pytest.fixture

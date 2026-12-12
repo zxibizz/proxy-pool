@@ -1,10 +1,11 @@
 import asyncio
+import dataclasses
 import json
 import re
 import time
 from http.server import BaseHTTPRequestHandler
 
-from . import state
+from . import leases, state
 from .checker import client_hosts
 from .config import (
     ALLOWED_PORTS, CHECK, CHECK_CONCURRENCY, CHECK_EXPECT, CHECK_URL, LISTEN_PORT, MITM_BAN_SECONDS,
@@ -19,6 +20,13 @@ from .util import close
 
 
 # --- metrics and status -------------------------------------------------------------------------
+
+def lease_snapshot():
+    """Copies of the leases that have not expired. This runs in the HTTP thread while the asyncio loop changes the
+    leases, and leases.view prunes the list of switches: it must do that on a copy."""
+    now = time.time()
+    return [dataclasses.replace(x, switches=list(x.switches)) for x in list(state.leases.values()) if x.expires > now]
+
 
 def metrics_text():
     live = [p for p in list(pool.values()) if p.ok]
@@ -75,6 +83,13 @@ def metrics_text():
         g("proxy_pool_checks_total", stats[f"check_{r}"], f'{{result="{r}"}}', "counter")
     for d in ("up", "down"):
         g("proxy_pool_bytes_total", stats[f"bytes_{d}"], f'{{direction="{d}"}}', "counter")
+    held = sorted(lease_snapshot(), key=lambda x: x.name)
+    for s in ("active", "lost", "unavailable"):
+        g("proxy_pool_leases", sum(1 for x in held if x.state == s), f'{{state="{s}"}}')
+    for x in held:  # NAME_RE leaves nothing to escape in a lease name
+        g("proxy_pool_lease_generation", x.generation, f'{{name="{x.name}"}}')
+    g("proxy_pool_lease_requests_total", stats["lease_requests"], kind="counter")
+    g("proxy_pool_lease_refused_total", stats["lease_refused"], kind="counter")
     srcs = sorted(list(source_ok.items()))
     for name, ok in srcs:
         g("proxy_pool_source_up", ok, f'{{source="{name}"}}')
@@ -109,6 +124,7 @@ def status_json():
                        "concurrency": CHECK_CONCURRENCY, **u.counts} for u in UPSTREAMS],
         "listen_port": LISTEN_PORT, "proxy_address": PROXY_ADDRESS, "allowed_ports": sorted(ALLOWED_PORTS),
         "active_connections": stats["active_conns"], "sticky_sessions": len(sticky),
+        "leases": [leases.view(x) for x in lease_snapshot()],
         "bytes": {"up": stats["bytes_up"], "down": stats["bytes_down"]},
         "first_byte": {"fail": stats["first_byte_fail"], "retry": stats["first_byte_retry"]},
         "checks": {"ok": stats["check_ok"], "fail": stats["check_fail"]},

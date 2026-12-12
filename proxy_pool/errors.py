@@ -13,3 +13,7 @@ class Slow(Exception):
 
 class UpstreamDown(Exception):
     """The upstream (UPSTREAMS) is unavailable: not the pool proxy's fault, no penalty."""
+
+
+class LeaseRefused(ConnectionError):
+    """The session's lease has no exit: the request is denied rather than sent from another address."""
