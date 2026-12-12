@@ -90,11 +90,25 @@ def test_valid_urls(url, expected):
     "https://a..example.com/",
     "https://example.com\\evil/",
     "https://example.com/" + "a" * 2048,
+    "https://localhost/",
+    "https://LOCALHOST./",
+    "https://router/",
+    "https://app.localhost/",
+    "https://nas.local/",
+    "https://db.prod.internal/",
+    "https://printer.lan./",
+    "https://home.arpa/",
+    "https://nas.home.arpa/",
 ])
 def test_rejected_urls(url):
     with pytest.raises(ValueError) as e:
         validate_probe_url(url)
     assert str(e.value)
+
+
+@pytest.mark.parametrize("host", ["local.example.com", "example.lan.dev", "mylocal.net", "notinternal.org"])
+def test_public_names_resembling_local_ones_pass(host):
+    assert validate_probe_url(f"https://{host}/") == (host, "/")
 
 
 def test_url_of_exactly_the_maximum_length_passes():
@@ -142,15 +156,23 @@ def test_truncated_or_foreign_reply(make_proxy, run_probe, data):
     assert result.error
 
 
-def test_long_body_is_cut_at_the_limit(make_proxy, run_probe, monkeypatch):
+def test_body_is_not_waited_for(make_proxy, run_probe):
+    result, writer, _ = run_probe(make_proxy(), reply("200 OK", body=b"partial"), eof=False, timeout=5.0)
+
+    assert result.ok and result.status == 200 and result.error == ""
+    assert result.latency < 1.0
+    assert writer.closed
+
+
+def test_reading_stops_at_the_headers(make_proxy, run_probe, monkeypatch):
     seen = []
     parse = probe.parse_head
     monkeypatch.setattr(probe, "parse_head", lambda data: seen.append(len(data)) or parse(data))
 
-    result, _, _ = run_probe(make_proxy(), reply("200 OK", body=b"x" * (MAX_REPLY * 2)), eof=False)
+    result, _, _ = run_probe(make_proxy(), reply("200 OK", body=b"x" * (MAX_REPLY * 2)))
 
-    assert result.ok and result.error == ""
-    assert seen == [MAX_REPLY]
+    assert result.ok
+    assert seen == [8192]
 
 
 def test_headers_over_the_limit_fail(make_proxy, run_probe):
@@ -164,13 +186,6 @@ def test_timeout_without_a_reply(make_proxy, run_probe):
 
     assert (result.ok, result.status, result.error) == (False, None, "TimeoutError")
     assert writer.closed
-
-
-def test_timeout_in_the_body_keeps_the_verdict(make_proxy, run_probe):
-    result, _, _ = run_probe(make_proxy(), reply("200 OK", body=b"partial"), eof=False, timeout=0.05)
-
-    assert result.ok and result.status == 200
-    assert result.latency >= 0.05
 
 
 def test_through_an_upstream(run_probe):

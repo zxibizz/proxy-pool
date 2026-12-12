@@ -18,12 +18,17 @@ from .upstream import Upstream
 from .util import close, ip_literal, log
 
 MAX_URL = 2048
-MAX_REPLY = 256 * 1024  # bytes read from the target; the rest of a longer body is ignored
+MAX_REPLY = 64 * 1024  # limit on the reply headers; the body is not read
+LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 LABEL_CHARS = set(string.ascii_lowercase + string.digits + "-_")
 
 
 def validate_probe_url(url):
-    """Checks a client's probe URL and returns (host in IDNA form, path with query); ValueError says what is wrong."""
+    """Checks a client's probe URL and returns (host in IDNA form, path with query); ValueError says what is wrong.
+
+    IP literals, single-label names and local suffixes are refused: through a VPN exit the name is resolved on its
+    side, and internal hosts must not be probed. This is not full protection against public names that point to
+    private addresses; the lease API is for the administrator only."""
     if len(url) > MAX_URL:
         raise ValueError(f"URL is longer than {MAX_URL} characters")
     if any(c == " " or not c.isprintable() for c in url):
@@ -56,6 +61,8 @@ def validate_probe_url(url):
     # A numeric or hex last label is an IPv4 address in one of its short spellings (127.1, 0x7f000001)
     if ip_literal(host) is not None or labels[-1].isdigit() or labels[-1].startswith("0x"):
         raise ValueError("the host must be a name, not an IP address")
+    if len(labels) < 2 or f".{host}".endswith(LOCAL_SUFFIXES):
+        raise ValueError("local host names are not allowed")
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     return host, urllib.parse.quote(path, safe=string.punctuation)  # non-ASCII is percent-encoded
 
@@ -64,7 +71,7 @@ def validate_probe_url(url):
 class ProbeResult:
     ok: bool  # a 2xx or 3xx reply with complete headers
     status: int | None
-    latency: float | None  # from the start of the dial to the end of the reply, seconds
+    latency: float | None  # from the start of the dial to the end of the reply headers, seconds
     colo: str | None  # Cloudflare data center, from the cf-ray header
     egress: str
     error: str
@@ -91,11 +98,13 @@ def parse_head(data):
 
 async def probe(target, url, timeout):
     """GETs url through target (a Proxy or an Upstream) within timeout seconds. Never raises for a failed probe.
+    Stops at the reply headers and closes the connection, so a slow or endless body does not count against anyone.
     A certificate error through a proxy is confirmed through other proxies before returning, outside timeout."""
     egress = target.egress
     direct = isinstance(target, Upstream)
     writer = None
     data = bytearray()
+    reply = None
     error = ""
     host = ""
     forged = False
@@ -111,11 +120,12 @@ async def probe(target, url, timeout):
             writer.write(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\n"
                          f"Accept: */*\r\nConnection: close\r\n\r\n".encode("ascii"))
             await writer.drain()
-            while len(data) < MAX_REPLY:
+            while reply is None and len(data) < MAX_REPLY:
                 chunk = await reader.read(min(8192, MAX_REPLY - len(data)))
                 if not chunk:
                     break
                 data += chunk
+                reply = parse_head(bytes(data))
     except ssl.SSLCertVerificationError as e:
         forged = not direct
         error = f"certificate error: {e}"
@@ -124,10 +134,6 @@ async def probe(target, url, timeout):
     finally:
         close(writer)
     latency = time.monotonic() - t0
-    try:
-        reply = parse_head(bytes(data))
-    except ValueError as e:
-        reply, error = None, str(e)
     if forged:
         try:
             await confirm_and_ban(target, host, "client probe")
@@ -135,7 +141,6 @@ async def probe(target, url, timeout):
             log(f"probe: could not confirm the certificate of {host}: {e.__class__.__name__}: {e}")
     if reply is None:
         return ProbeResult(False, None, None, None, egress, error or "incomplete reply")
-    # Once the headers are in, a timeout or a drop in the body does not change the verdict
     status, headers = reply
     ok = 200 <= status < 400
     _, dash, colo = headers.get("cf-ray", "").rpartition("-")
