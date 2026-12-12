@@ -3,9 +3,10 @@ services:
     image: ghcr.io/zxibizz/proxy-pool:latest
     restart: unless-stopped
     ports:
-      # Loopback only: these two ports have no authentication.
+      # Loopback only: the proxy and status ports have no authentication.
       - "127.0.0.1:8080:8080"  # HTTP CONNECT and SOCKS5
       - "127.0.0.1:9100:9100"  # status page, /status, /metrics
+      # - "127.0.0.1:8082:8082"  # proxy port that requires a login (any username), for browsers
       # - "127.0.0.1:8081:8081"  # lease API (token required, plain HTTP): never expose it further
     read_only: true
     cap_drop: [ALL]
@@ -16,6 +17,8 @@ services:
       # Send all outgoing traffic through SOCKS5 upstreams (no authentication), e.g. VPN exits.
       # The names must resolve from this container.
       # UPSTREAMS: "vpn-a:1080,vpn-b:1080"
+      # Port that answers 407 so browsers send the session login. Uncomment with the port above.
+      # AUTH_PORT: "8082"
       # Lease API, see "Session leases" in the README. Uncomment with the port above and the secrets below.
       # API_PORT: "8081"
       # API_TOKEN_FILE: /run/secrets/api_token

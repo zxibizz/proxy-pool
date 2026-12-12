@@ -27,6 +27,12 @@ def http_reply(cw, code, text, extra=""):
              f"Connection: close\r\n{extra}\r\n".encode() + body)
 
 
+def http_auth_required(cw):
+    stats["requests_auth_required"] += 1
+    cw.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy-pool"\r\n'
+             b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+
+
 def split_hostport(s, default_port):
     if s.startswith("["):
         host, _, rest = s[1:].partition("]")
@@ -37,7 +43,7 @@ def split_hostport(s, default_port):
     return host, int(port)
 
 
-async def handle_http(first, cr, cw):
+async def handle_http(first, cr, cw, require_auth=False):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
         head, rest = await read_head_with(first, cr)
     lines = head.decode("latin-1").split("\r\n")
@@ -58,6 +64,9 @@ async def handle_http(first, cr, cw):
                     session = sticky_key(user, password)
                 except Exception:
                     pass
+    if require_auth and session is None:
+        http_auth_required(cw)
+        return
     if method.upper() == "CONNECT":
         try:
             host, port = split_hostport(target, 443)
@@ -120,7 +129,7 @@ async def read_head_with(first, reader):
     return head, rest
 
 
-async def socks5_negotiate(cr, cw):
+async def socks5_negotiate(cr, cw, require_auth=False):
     """SOCKS5 greeting and request. Returns (host, port, session), or None if the client was already refused."""
     n = (await cr.readexactly(1))[0]
     methods = await cr.readexactly(n)
@@ -132,10 +141,16 @@ async def socks5_negotiate(cr, cw):
         user = await cr.readexactly((await cr.readexactly(1))[0])
         password = await cr.readexactly((await cr.readexactly(1))[0])
         session = sticky_key(user.decode(errors="replace"), password.decode(errors="replace"))
+        if require_auth and session is None:
+            stats["requests_auth_required"] += 1
+            cw.write(b"\x01\x01")
+            return None
         cw.write(b"\x01\x00")
-    elif 0 in methods:
+    elif 0 in methods and not require_auth:
         cw.write(b"\x05\x00")
     else:
+        if require_auth:
+            stats["requests_auth_required"] += 1
         cw.write(b"\x05\xff")
         return None
     await cw.drain()
@@ -163,9 +178,9 @@ async def socks5_negotiate(cr, cw):
     return host, port, session
 
 
-async def handle_socks5(cr, cw):
+async def handle_socks5(cr, cw, require_auth=False):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-        request = await socks5_negotiate(cr, cw)
+        request = await socks5_negotiate(cr, cw, require_auth)
     if request is None:
         return
     host, port, session = request
@@ -186,7 +201,7 @@ async def handle_socks5(cr, cw):
         close(uw)
 
 
-async def handle_client(cr, cw):
+async def handle_client(cr, cw, require_auth=False):
     if stats["active_conns"] >= MAX_CONNS:
         close(cw)
         return
@@ -194,9 +209,9 @@ async def handle_client(cr, cw):
     try:
         first = await asyncio.wait_for(cr.read(1), HANDSHAKE_TIMEOUT)
         if first == b"\x05":
-            await handle_socks5(cr, cw)
+            await handle_socks5(cr, cw, require_auth)
         elif first.isalpha():  # HTTP method; close anything else (SOCKS4, direct TLS, garbage)
-            await handle_http(first, cr, cw)
+            await handle_http(first, cr, cw, require_auth)
         try:
             await cw.drain()
         except Exception:
@@ -206,3 +221,8 @@ async def handle_client(cr, cw):
     finally:
         stats["active_conns"] -= 1
         close(cw)
+
+
+async def handle_client_auth(cr, cw):
+    """handle_client of AUTH_PORT: a client that names no session is asked to log in."""
+    await handle_client(cr, cw, require_auth=True)

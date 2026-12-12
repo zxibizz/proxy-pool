@@ -95,6 +95,40 @@ The password is not authentication. Any value other than `egress=<IP>` is ignore
 
 If a [lease](#session-leases) has the same name as the session, the lease decides the exit.
 
+### Browsers (port with 407)
+
+Browsers such as Chrome (and FlareSolverr, which drives it) send the proxy login only after the proxy answers `407 Proxy Authentication Required`. The main port accepts clients without a login, so it never asks, and the browser's requests end up without a session. Set `AUTH_PORT` to open a second port that requires one:
+
+```bash
+docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:8082:8082 -p 127.0.0.1:9100:9100 \
+  -e AUTH_PORT=8082 ghcr.io/zxibizz/proxy-pool
+```
+
+The username names the session, and the password `egress=<IP>` [pins the exit IP](#pinning-an-exit-ip): a login `name:egress=<IP>`. Without a pin, use any non-empty password.
+
+Chrome takes only the address on the command line. Give the login when it prompts, or through your automation tool (`page.authenticate()` in Puppeteer, the `proxy` option in Playwright):
+
+```bash
+chromium --proxy-server=http://pool:8082
+```
+
+FlareSolverr takes the login with the proxy, in `sessions.create` or `request.get`:
+
+```bash
+curl http://localhost:8191/v1 -H 'Content-Type: application/json' -d '{
+  "cmd": "request.get",
+  "url": "https://example.com/",
+  "proxy": {"url": "http://pool:8082", "username": "job1", "password": "egress=203.0.113.7"}
+}'
+```
+
+On this port:
+
+- HTTP requests without a username (and without `egress=<IP>`) get `407`.
+- SOCKS5 requires the login too: a client that offers no username/password method is rejected (`0xff`), and an empty username without `egress=<IP>` fails the login. Chrome has no SOCKS5 authentication, so give it the `http://` address.
+
+The login only names a session: any username is accepted. It is not access control, so keep this port as private as the main one.
+
 ### Refusals
 
 | Situation | HTTP | SOCKS5 reply |
@@ -293,6 +327,7 @@ Everything is set through environment variables. Durations are in seconds.
 | Variable | Default | Meaning |
 |---|---|---|
 | `LISTEN_PORT` | `8080` | Proxy port (HTTP `CONNECT` and SOCKS5) |
+| `AUTH_PORT` | `0` | A second proxy port that [requires a login](#browsers-port-with-407), for browsers. `0`: off |
 | `METRICS_PORT` | `9100` | Status page, JSON, metrics and health endpoints |
 | `ALLOWED_PORTS` | `443` | Comma-separated destination ports. Meant for TLS: the client must speak first, and its first message may be replayed through another proxy |
 | `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page |
