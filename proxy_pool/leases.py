@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import probe as probe_mod
+from . import upstream as upstream_mod
 from .config import (
     LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MIN_AGE, LEASE_MIN_REL, LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT,
     LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
@@ -87,6 +88,11 @@ def parse_params(params):
         upstreams = []
     if not isinstance(upstreams, list) or not all(isinstance(x, str) and x for x in upstreams):
         raise ValueError("upstreams must be a list of upstream names or host:port")
+    configured = upstream_mod.UPSTREAMS
+    missing = [x for x in upstreams if not any(x in (u.name, u.spec) for u in configured)]
+    if missing:
+        allowed = ", ".join(u.name if u.name == u.spec else f"{u.name} ({u.spec})" for u in configured)
+        raise ValueError(f"unknown upstreams: {', '.join(missing)}; configured: {allowed or 'none'}")
     on_loss = params.get("on_loss", "refuse")
     if on_loss not in ("refuse", "switch"):
         raise ValueError('on_loss must be "refuse" or "switch"')
@@ -200,6 +206,10 @@ async def _select(lease, avoid=lambda target: False):
     results = await asyncio.gather(*(_probe(t, lease.probe_url) for t in targets))
     # A target may have gone while being probed (the probe bans a proxy that substitutes certificates)
     ok = [(t, r) for t, r in zip(targets, results) if r is not None and r.ok and _still_there(t)]
+    # Keeping the address an account already knows matters more than speed: the preferred egress wins if it passed
+    preferred = [(t, r) for t, r in ok if lease.prefer_egress and (t.egress or r.egress) == lease.prefer_egress]
+    if preferred:
+        return min(preferred, key=lambda x: x[1].latency)
     proxy = min((x for x in ok if not isinstance(x[0], Upstream)), key=lambda x: x[1].latency, default=None)
     up = min((x for x in ok if isinstance(x[0], Upstream)), key=lambda x: x[1].latency, default=None)
     if up and (proxy is None or up[1].latency <= proxy[1].latency + lease.prefer_upstream_margin):

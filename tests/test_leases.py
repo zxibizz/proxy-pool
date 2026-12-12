@@ -139,6 +139,37 @@ def test_upstream_margin(probe, clock, old_proxy, make_upstream, margin, latency
     assert view["upstream"] == ("vpn-a" if via == "upstream" else None)
 
 
+@pytest.mark.parametrize("passes", [True, False])
+def test_preferred_egress_wins_if_its_probe_passes(probe, clock, old_proxy, make_upstream, passes):
+    fast, preferred, u = old_proxy(), old_proxy(score=9.0), make_upstream()
+    probe.answers = {fast: 0.5, preferred: 5.0 if passes else None, u: 0.1}
+    view = put(prefer_egress=preferred.egress, upstreams=["vpn-a"], prefer_upstream_margin=1.5)
+    assert target() is (preferred if passes else u)
+    assert view["state"] == "active"
+
+
+def test_preferred_egress_of_an_upstream_wins(probe, clock, old_proxy, make_upstream):
+    p, u = old_proxy(), make_upstream()
+    probe.answers = {p: 0.5, u: 5.0}
+    put(prefer_egress=u.egress, upstreams=["vpn-a"])
+    assert target() is u
+
+
+def test_unknown_upstream_is_refused(probe, make_upstream):
+    make_upstream()
+    make_upstream("192.0.2.7:1080", "192.0.2.7:1080")
+    with pytest.raises(ValueError) as error:
+        put(upstreams=["vpn-a", "vpn-x"])
+    assert str(error.value) == (
+        "unknown upstreams: vpn-x; configured: vpn-a (vpn-a.example.com:1080), 192.0.2.7:1080")
+    assert not state.leases
+
+
+def test_unknown_upstream_without_any_configured(probe, make_upstream):
+    with pytest.raises(ValueError, match="configured: none"):
+        leases.parse_params({"probe_url": URL, "upstreams": ["vpn-a"]})
+
+
 def test_only_listed_upstreams_by_name_or_address(probe, clock, make_upstream):
     a = make_upstream()
     b = make_upstream("vpn-b.example.com:1080", "vpn-b", "192.0.2.2")
