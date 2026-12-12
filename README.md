@@ -14,6 +14,7 @@
 - **Failures are handled for you.** If a proxy cannot open the tunnel, or the server never answers, the request moves to the next proxy before your client notices.
 - **Hostile proxies get banned.** Every check verifies TLS certificates; a proxy caught forging one is confirmed against other proxies and banned.
 - **Sessions when you need them.** Stick to one exit IP by username, or pin an exact exit IP and get a refusal rather than a silent switch.
+- **Leases for accounts.** Name your target and get one stable exit that was probed against it, managed over a token-protected [API](#session-leases).
 - **Nothing to install besides Python.** Standard library only, one container, a status page and Prometheus metrics built in.
 
 ```mermaid
@@ -48,7 +49,7 @@ until curl -fs http://localhost:9100/readyz; do sleep 2; done
 Then open <http://localhost:9100/> for the status page.
 
 > [!WARNING]
-> Neither port has authentication. On a machine that others can reach, publish them on loopback only: `-p 127.0.0.1:8080:8080 -p 127.0.0.1:9100:9100`.
+> Neither of these ports has authentication. On a machine that others can reach, publish them on loopback only: `-p 127.0.0.1:8080:8080 -p 127.0.0.1:9100:9100`.
 
 ## Usage
 
@@ -92,6 +93,8 @@ Only proxies exiting through that IP are used. Proxies seen changing their exit 
 
 The password is not authentication. Any value other than `egress=<IP>` is ignored.
 
+If a [lease](#session-leases) has the same name as the session, the lease decides the exit.
+
 ### Refusals
 
 | Situation | HTTP | SOCKS5 reply |
@@ -100,7 +103,165 @@ The password is not authentication. Any value other than `egress=<IP>` is ignore
 | Port not in `ALLOWED_PORTS` | `403` | `0x02` |
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
+| The session's [lease](#session-leases) has no usable exit | `502` | `0x04` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
+
+## Session leases
+
+A sticky session stays on whatever proxy it happened to get. A **lease** is for the cases where that is not enough, typically an account on a website: the site may tie the account to the IP address, so you want one stable exit that is known to reach *that site*. You name the target, the pool probes candidates against it, picks an exit and keeps it, changing it only by the rules below.
+
+### Enable the API
+
+The lease API is off by default. It has its own port and needs a bearer token:
+
+```bash
+export API_TOKEN=$(openssl rand -hex 32)
+docker run -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:9100:9100 -p 127.0.0.1:8081:8081 \
+  -e API_PORT=8081 -e API_TOKEN ghcr.io/zxibizz/proxy-pool
+```
+
+With `API_TOKEN_FILE` the token is read from a file at start (a Docker or Kubernetes secret); it takes precedence over `API_TOKEN`. If `API_PORT` is set and there is no token, the pool does not start.
+
+> [!WARNING]
+> Do not expose the API port to the outside. It speaks plain HTTP, so the token travels in clear text, and whoever holds it can make the pool probe `https` URLs and change your leases. Keep it on loopback or a private network.
+
+### Routes
+
+Every request needs `Authorization: Bearer <token>`.
+
+| Route | Does | Success |
+|---|---|---|
+| `PUT /sessions/<name>` | Create or update a lease, and select an exit if it needs one | `200`, the lease |
+| `GET /sessions/<name>` | Read a lease and restart its TTL | `200`, the lease |
+| `GET /sessions` | List all leases; does not restart any TTL | `200`, an array of leases |
+| `POST /sessions/<name>/slow` | Report the exit as slow and ask for another one | `200`, the lease |
+| `DELETE /sessions/<name>` | Forget a lease | `204`, no body |
+
+A name is 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` or `-`.
+
+```bash
+auth="Authorization: Bearer $API_TOKEN"
+api=http://localhost:8081
+
+curl -X PUT "$api/sessions/job1" -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"probe_url": "https://example.com/"}'
+curl "$api/sessions/job1" -H "$auth"
+curl "$api/sessions" -H "$auth"
+curl -X POST "$api/sessions/job1/slow" -H "$auth"
+curl -X DELETE "$api/sessions/job1" -H "$auth"
+```
+
+The `PUT` body is a JSON object; only `probe_url` is required, and unknown fields are refused. Here it is with the defaults written out:
+
+```json
+{
+  "probe_url": "https://example.com/",
+  "prefer_egress": "",
+  "upstreams": [],
+  "prefer_upstream_margin": 0.0,
+  "min_switch_seconds": 1800,
+  "max_switches_per_day": 4,
+  "on_loss": "refuse",
+  "ttl": 3600
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `probe_url` | required | The target that an exit must reach, see [Probes](#probes) |
+| `prefer_egress` | empty | Exit IP to take if it passes the probe, for example the one used before a restart |
+| `upstreams` | `[]` | [Upstreams](#upstreams-vpn), by name or `host:port` from `UPSTREAMS`, that may themselves be the exit. Proxies are always candidates |
+| `prefer_upstream_margin` | `0.0` | An upstream beats the fastest proxy if its probe is at most this many seconds slower (0 to 60) |
+| `min_switch_seconds` | `1800` | How long an exit must have been held before `slow` may replace it (0 to 86400) |
+| `max_switches_per_day` | `4` | Changes of exit allowed within 24 hours (0 to 1000) |
+| `on_loss` | `refuse` | What to do when the exit is lost: `refuse` or `switch` |
+| `ttl` | `LEASE_TTL` | Seconds the lease lives without a `PUT` or `GET` (60 to `LEASE_TTL_MAX`). Traffic does not extend it |
+
+A `PUT` replaces all the settings: an omitted field goes back to its default. An exit is selected when the lease is new, has no active exit, or `probe_url` has changed; otherwise the `PUT` only saves the settings and restarts the TTL. A selection waits for probes, so give the request a timeout of 30 seconds or more.
+
+The reply describes the lease:
+
+```json
+{
+  "name": "job1",
+  "state": "active",
+  "exit": "203.0.113.7",
+  "via": "proxy",
+  "upstream": null,
+  "colo": "FRA",
+  "latency": 0.84,
+  "generation": 1,
+  "since": 1760000000.0,
+  "switches_today": 0,
+  "expires": 1760003600.0,
+  "reason": ""
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Name of the lease |
+| `state` | `active`: traffic goes through `exit`. `lost`: the exit was lost, or the switch limit is reached. `unavailable`: no exit passed the probe. `deleted`: the lease was deleted while the request was waiting |
+| `exit` | Exit IP, `null` without an exit |
+| `via` | `proxy` or `upstream`, `null` without an exit |
+| `upstream` | Name of the upstream that is the exit, otherwise `null` |
+| `colo` | Cloudflare data center from the probe's `cf-ray` header, `null` if there is none |
+| `latency` | Seconds of the last successful probe |
+| `generation` | Grows by one every time the exit changes |
+| `since` | Unix time the current exit was first taken |
+| `switches_today` | Changes of exit in the last 24 hours |
+| `expires` | Unix time the lease expires |
+| `reason` | Why the lease is in this state, why it switched or why it did not; may be empty |
+
+A `200` does not mean there is an exit: check `state`. A new pool has no proxy older than `LEASE_MIN_AGE` (30 minutes), so until then only an upstream can be selected.
+
+| Status | When |
+|---|---|
+| `400` | Invalid name or field, a body that is not a JSON object, a bad `Content-Length` |
+| `401` | Missing or wrong token |
+| `404` | No such lease or route |
+| `405` | Method not allowed on the route |
+| `409` | There are already `MAX_SESSIONS` leases |
+| `411` | No `Content-Length` |
+| `413` | Body larger than `API_MAX_BODY` |
+| `415` | `Content-Type` is not `application/json` |
+| `500` | Internal error |
+| `503` | No result within 30 seconds; the work goes on, read the lease with `GET` later |
+
+Errors are JSON: `{"error": "..."}`. Connections over `API_MAX_CONNECTIONS` are closed without a reply, and so are clients that do not send the whole request within `HTTP_REQUEST_DEADLINE`.
+
+### Send traffic through a lease
+
+The lease name is the proxy username. Put the lease's `exit` into the password:
+
+```bash
+curl -x http://job1:egress=203.0.113.7@localhost:8080 https://example.com/
+```
+
+Without `egress=` (`http://job1@localhost:8080`) the lease is applied too, but only while it exists: after a restart of the pool, expiry or `DELETE`, the name is an ordinary sticky session again and **may leave through any address**. That is why `egress=` is recommended. With it the request is [pinned](#pinning-an-exit-ip) to that address or refused, and you `PUT` the lease again.
+
+A request through a lease uses its exit or is refused; it is never retried through another one. An `egress=` that differs from the lease's exit wins over the lease, and so does any `egress=` while the lease has no exit: the request is routed by the pin alone, to that address or nowhere. So when `generation` changes, take the new `exit` into the password.
+
+A lease name is not a credential: anyone who can reach the proxy port can use it, and the status port shows the leases with their exit IPs.
+
+### When the exit changes
+
+Exits change rarely on purpose. Exits are told apart by IP address: another proxy with the same exit IP is not a change.
+
+- **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The **previous exit wins** if it passes, then `prefer_egress`, then the fastest, with `prefer_upstream_margin` in favor of an upstream.
+- **Loss.** The exit is probed every `LEASE_REPROBE_SECONDS`, and sooner after a failed request. It is lost after `LEASE_LOSS_FAILS` failed probes in a row, or when the proxy leaves the pool and its reserve, changes its exit IP or is banned, or the upstream goes down. A faster candidate is no reason to switch.
+- **`on_loss`.** A lost lease refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
+- **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so.
+- **New `probe_url`.** The current exit is kept if it reaches the new target. If nothing reaches it, the old exit stays and `reason` says so.
+- **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
+
+Leases live in memory and do not survive a restart.
+
+### Probes
+
+A probe is an anonymous `GET` of `probe_url` through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check.
+
+`probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
 
 ## How it works
 
@@ -204,6 +365,34 @@ Everything is set through environment variables. Durations are in seconds.
 | `UPSTREAM_PROBE_SECONDS` | `10` | How often each upstream is probed |
 | `DROP_BURST` | `3` | This many proxies dropping within 2 s on one upstream is blamed on the upstream |
 
+### Lease API and HTTP servers
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `API_PORT` | `0` | Port of the [lease API](#session-leases). `0`: off |
+| `API_LISTEN` | empty | Address the API listens on. Empty: all IPv4 interfaces |
+| `API_TOKEN` | empty | Bearer token of the API |
+| `API_TOKEN_FILE` | empty | File with the token, read at start; takes precedence over `API_TOKEN` |
+| `API_MAX_BODY` | `16384` | Maximum request body of the API, bytes |
+| `API_MAX_CONNECTIONS` | `16` | Simultaneous connections to the API; extra ones are closed |
+| `METRICS_MAX_CONNECTIONS` | `32` | Simultaneous connections to `METRICS_PORT`; extra ones are closed |
+| `HTTP_REQUEST_DEADLINE` | `10` | Time a client of the API or of `METRICS_PORT` has to send the whole request |
+
+### Leases
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_SESSIONS` | `32` | Maximum number of leases |
+| `LEASE_TTL` | `3600` | Default `ttl` of a lease |
+| `LEASE_TTL_MAX` | `86400` | Largest `ttl` a client may ask for |
+| `LEASE_REPROBE_SECONDS` | `300` | How often the exit of every lease is probed |
+| `LEASE_PROBE_TIMEOUT` | `15.0` | Time limit of a probe |
+| `LEASE_CANDIDATES` | `8` | Proxies probed per selection, in addition to the lease's upstreams |
+| `LEASE_MIN_AGE` | `1800` | Time in the pool before a proxy qualifies |
+| `LEASE_MIN_REL` | `0.8` | Reliability a proxy needs to qualify (0 to 1) |
+| `LEASE_LOSS_FAILS` | `2` | Failed probes in a row that lose the exit |
+| `LEASE_MIN_SELECT_INTERVAL` | `60` | Minimum pause between two selections for one lease |
+
 ## Endpoints
 
 Served on `METRICS_PORT`:
@@ -211,8 +400,8 @@ Served on `METRICS_PORT`:
 | Endpoint | Returns |
 |---|---|
 | `GET /` | Status page: pool size, exit IPs, latency, traffic, proxy table, test button |
-| `GET /status` | The same as JSON, including every live proxy with its score |
-| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_` |
+| `GET /status` | The same as JSON, including every live proxy with its score and every lease |
+| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_`, including lease states and generations |
 | `GET /healthz` | `200` while the event loop is alive |
 | `GET /readyz` | `200` once at least `READY_MIN` proxies are alive, otherwise `503` |
 | `POST /test` | One request through the pool: proxy used, exit IP, seconds, attempts |
@@ -262,7 +451,8 @@ The proxies are strangers' machines. Treat every one of them as hostile.
 - **HTTPS only.** By default only port 443 is tunneled. A proxy sees the destination and SNI, not the content.
 - **Never send logins, cookies, tokens or API keys** through the pool.
 - **Always verify certificates.** No `curl -k`, no `verify=False`. The pool's forger detection reduces the risk, it does not remove it.
-- **Keep both ports private.** There is no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool.
+- **Keep the ports private.** The proxy and status ports have no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool and the leases. Only the [lease API](#session-leases) asks for a token, and it has no TLS.
+- **Connections are limited** on every port: `MAX_CONNS`, `METRICS_MAX_CONNECTIONS`, `API_MAX_CONNECTIONS`.
 - **Run it locked down:** read-only filesystem and a non-root user (the image runs as UID 65534).
 - **Hide your address** with `UPSTREAMS` if the proxies must not see it.
 

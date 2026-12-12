@@ -1,4 +1,4 @@
-# Neither port has authentication: keep the Service internal and restrict access with a NetworkPolicy.
+# The proxy and status ports have no authentication: keep the Service internal and restrict access with a NetworkPolicy.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,12 +30,25 @@ spec:
               containerPort: 8080
             - name: metrics
               containerPort: 9100
+            # - name: api
+            #   containerPort: 8081
           env:
             - name: PROXY_ADDRESS
               value: "proxy-pool:8080"
             # Send all outgoing traffic through SOCKS5 upstreams (no authentication), e.g. VPN exits:
             # - name: UPSTREAMS
             #   value: "vpn-a:1080,vpn-b:1080"
+            # Lease API, see "Session leases" in the README. Create the token first:
+            #   kubectl create secret generic proxy-pool-api --from-literal=token="$(openssl rand -hex 32)"
+            # then uncomment these two variables and every "api" block below and above.
+            # - name: API_PORT
+            #   value: "8081"
+            # - name: API_TOKEN_FILE
+            #   value: /run/secrets/api/token
+          # volumeMounts:  # api
+          #   - name: api-token
+          #     mountPath: /run/secrets/api
+          #     readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -57,6 +70,10 @@ spec:
               port: metrics
             periodSeconds: 30
             timeoutSeconds: 5
+      # volumes:  # api
+      #   - name: api-token
+      #     secret:
+      #       secretName: proxy-pool-api
 ---
 apiVersion: v1
 kind: Service
@@ -74,3 +91,6 @@ spec:
     - name: metrics
       port: 9100
       targetPort: metrics
+    # - name: api  # inside the cluster only: plain HTTP, never expose it further
+    #   port: 8081
+    #   targetPort: api
