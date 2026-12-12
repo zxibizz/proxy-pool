@@ -82,3 +82,9 @@ TLS = ssl.create_default_context()
 
 
 CHECK = urllib.parse.urlsplit(CHECK_URL)
+# Management API for leases (api.py): its own port, every request needs the bearer token.
+API_PORT = env("API_PORT", 0)  # 0: off
+API_LISTEN = env("API_LISTEN", "")  # empty: all interfaces
+API_TOKEN = env("API_TOKEN", "")
+API_TOKEN_FILE = env("API_TOKEN_FILE", "")  # read at start; takes precedence over API_TOKEN
+API_MAX_BODY = env("API_MAX_BODY", 16384)
