@@ -484,6 +484,14 @@ def kick(lease=None):
         _wake.set()
 
 
+def kick_name(name):
+    """Recheck the lease of this name after its request failed, at most once per selection interval."""
+    lease = leases.get(name)
+    if lease is not None and time.time() - lease.kicked_at >= LEASE_MIN_SELECT_INTERVAL:
+        lease.kicked_at = time.time()
+        kick(lease)
+
+
 async def lease_loop():
     global _wake
     _wake = asyncio.Event()

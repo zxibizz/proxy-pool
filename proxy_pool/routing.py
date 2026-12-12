@@ -141,7 +141,7 @@ async def connect_via_pool(host, port, session, att):
     """Opens a tunnel to host:port: through the exit of the session's lease, otherwise through the pool, failing over
     on errors. Returns (reader, writer, proxy); the proxy is None when a lease exits through an upstream directly."""
     if att.leased:  # asked again after a silent exit: no other exit may carry this request
-        leases.kick()
+        leases.kick_name(session.partition("#")[0])
         raise ConnectionError("the leased exit did not reply")
     via, target = lease_route(session)
     if via == "none":
@@ -164,7 +164,7 @@ async def connect_via_pool(host, port, session, att):
             return await dial_upstream(target, host, port, att)
         return await dial_through(host, port, att, lambda tried: None if target.key in tried else target)
     except ConnectionError:
-        leases.kick()
+        leases.kick_name(session.partition("#")[0])
         raise
 
 

@@ -54,7 +54,8 @@ def dialer(monkeypatch):
 @pytest.fixture
 def kicks(monkeypatch):
     calls = []
-    monkeypatch.setattr(leases, "kick", lambda: calls.append(1))
+    monkeypatch.setattr(leases, "kick", lambda lease=None: calls.append(1))
+    monkeypatch.setattr(leases, "kick_name", lambda name: calls.append(1))
     return calls
 
 
@@ -75,6 +76,7 @@ def ups(monkeypatch):
 
 
 def lease(target=None, name="s", state_="active", **kwargs):
+    kwargs.setdefault("egress", target.egress if target else "")  # as leases records it when taking an exit
     x = state.leases[name] = Lease(name=name, probe_url="https://target.example/ping", target=target, state=state_,
                                    expires=time.time() + 600, **kwargs)
     return x
@@ -168,6 +170,27 @@ def test_a_lease_proxy_goes_through_another_upstream_when_one_is_down(dialer, up
 
     assert connect("s")[2] is mine
     assert dialer.proxies == [(mine, first), (mine, second)]
+
+
+def test_a_failed_request_wakes_only_its_lease_once_per_interval(dialer, make_proxy):
+    mine = make_proxy()
+    failing, other = lease(mine), lease(make_proxy(), name="other")
+    dialer.fail[mine] = Dead("x")
+
+    def fail():
+        with pytest.raises(ConnectionError):
+            connect("s")
+
+    fail()
+    assert failing.urgent and not other.urgent
+
+    failing.urgent = False
+    fail()
+    assert not failing.urgent  # not on every failed request
+
+    failing.kicked_at -= leases.LEASE_MIN_SELECT_INTERVAL
+    fail()
+    assert failing.urgent and not other.urgent
 
 
 def test_no_live_upstream_fails_a_leased_request(dialer, kicks, ups, make_proxy):
