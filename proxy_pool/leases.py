@@ -46,7 +46,7 @@ class Lease:
     min_switch_seconds: int = 1800
     max_switches_per_day: int = 4
     on_loss: str = "refuse"  # "refuse" or "switch"
-    ttl: int = LEASE_TTL
+    ttl: int = LEASE_TTL  # 0: never expires
     wants_port: bool = False  # the "port" parameter of the client
 
     port: int | None = None  # the lease port held, of LEASE_PORT_RANGE
@@ -61,7 +61,7 @@ class Lease:
     reason: str = ""
     fails: int = 0  # failed probes in a row
     switches: list = field(default_factory=list)  # times of the changes of exit during the last day
-    expires: float = 0.0
+    expires: float = 0.0  # math.inf with ttl 0
     egress: str = ""  # egress IP of the exit when it was chosen
     exit_id: str | None = None  # the last exit, kept while there is none: the egress IP, or the target if unknown
     chosen_at: float = 0.0
@@ -75,6 +75,10 @@ class Lease:
     verify_until: float = 0.0  # when waiting for the exit to be seen ends; 0 until the restored pool is checked
     probe_after: float = 0.0  # no verification probe before this, after a failed one
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _deadline(ttl):
+    return time.time() + ttl if ttl else math.inf
 
 
 def _number(params, key, default, low, high, kind=int):
@@ -96,6 +100,16 @@ def parse_probe_urls(value):
     for url in urls:
         probe_mod.validate_probe_url(url)
     return list(dict.fromkeys(urls))
+
+
+def _ttl(params):
+    value = params.get("ttl")
+    if type(value) is int and value == 0:
+        return 0
+    try:
+        return _number(params, "ttl", min(LEASE_TTL, LEASE_TTL_MAX), TTL_MIN, LEASE_TTL_MAX)
+    except ValueError as e:
+        raise ValueError(f"{e}, or 0 to never expire") from None
 
 
 def parse_params(params):
@@ -137,7 +151,7 @@ def parse_params(params):
         "min_switch_seconds": _number(params, "min_switch_seconds", 1800, 0, DAY),
         "max_switches_per_day": _number(params, "max_switches_per_day", 4, 0, 1000),
         "on_loss": on_loss,
-        "ttl": _number(params, "ttl", min(LEASE_TTL, LEASE_TTL_MAX), TTL_MIN, LEASE_TTL_MAX),
+        "ttl": _ttl(params),
         "wants_port": wants_port,
     }
 
@@ -173,7 +187,8 @@ def view(lease, reason=None):
         "generation": lease.generation,
         "since": lease.since if target else None,
         "switches_today": _switches_today(lease),
-        "expires": lease.expires,
+        "ttl": lease.ttl,
+        "expires": None if lease.expires == math.inf else lease.expires,
         "reason": reason,
         "port": lease.port,
     }
@@ -460,7 +475,8 @@ async def put(name, params):
         if len(leases) >= MAX_SESSIONS:
             raise SessionLimit(f"too many sessions (MAX_SESSIONS={MAX_SESSIONS})")
         lease = leases[name] = Lease(name=name, **params)
-    lease.expires = time.time() + params["ttl"]
+    # ttl is set here too: a get() while this waits for the lock must not renew by the old one
+    lease.ttl, lease.expires = params["ttl"], _deadline(params["ttl"])
     async with lease.lock:
         if leases.get(name) is not lease:
             return _reply(lease)
@@ -486,7 +502,7 @@ def get(name):
     lease = _live(name)
     if lease is None:
         return None
-    lease.expires = time.time() + lease.ttl
+    lease.expires = _deadline(lease.ttl)
     return view(lease)
 
 

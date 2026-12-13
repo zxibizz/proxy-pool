@@ -40,6 +40,7 @@ _written = 0  # the number of the snapshot in the file
 
 def _lease_record(lease):
     record = {key: getattr(lease, key) for key in ("name",) + LEASE_PARAMS + LEASE_PORT + LEASE_STATE}
+    record["expires"] = lease.expires if lease.ttl else None  # JSON has no infinity
     record["switches"] = list(lease.switches)  # changed in place, while a thread may be writing the snapshot
     target = lease.target
     record["via"] = None if target is None else "proxy" if isinstance(target, Proxy) else "upstream"
@@ -194,8 +195,13 @@ def _lease(record, proxies):
     lease.egress = _text(record["egress"], "lease egress")
     lease.exit_id = _text(record["exit_id"], "lease exit_id", optional=True)
     lease.generation = _count(record["generation"], "lease generation")
-    for key in ("since", "chosen_at", "selected_at", "expires"):
+    for key in ("since", "chosen_at", "selected_at"):
         setattr(lease, key, _real(record[key], f"lease {key}"))
+    if lease.ttl:
+        lease.expires = _real(record["expires"], "lease expires")
+    else:
+        _check(record["expires"] is None, "lease expires")
+        lease.expires = math.inf
     lease.selected_url = leases_mod.parse_probe_urls(record["selected_url"])  # a single URL in older files
     lease.switches = [_real(t, "lease switches") for t in _list(record["switches"], "lease switches")]
     lease.latency = _real(record["latency"], "lease latency", optional=True)
@@ -231,7 +237,8 @@ def _parse(data):
     _check(len(held) == len(records), "leases: a name is used twice")
     held = {name: x for name, x in held.items() if x.expires > now}
     for lease in held.values():
-        lease.expires = min(lease.expires, now + LEASE_TTL_MAX)
+        if lease.ttl:
+            lease.expires = min(lease.expires, now + LEASE_TTL_MAX)
     return proxies, bans, held
 
 

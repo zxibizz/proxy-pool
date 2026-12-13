@@ -227,7 +227,7 @@ Here is a body with a target and the other defaults written out:
 | `min_switch_seconds` | `1800` | How long an exit must have been held before `slow` may replace it (0 to 86400) |
 | `max_switches_per_day` | `4` | Changes of exit allowed within 24 hours (0 to 1000) |
 | `on_loss` | `refuse` | What to do when the exit is lost: `refuse` or `switch` |
-| `ttl` | `LEASE_TTL` | Seconds the lease lives without a `PUT` or `GET` (60 to `LEASE_TTL_MAX`). Traffic does not extend it |
+| `ttl` | `LEASE_TTL` | Seconds the lease lives without a `PUT` or `GET` (60 to `LEASE_TTL_MAX`). Traffic does not extend it. `0`: never expires, until `DELETE` |
 | `port` | `false` | `true`: hand the lease a [port that needs no login](#lease-ports-no-login) |
 
 A `PUT` replaces all the settings: an omitted field goes back to its default. An exit is selected when the lease is new, has no active exit, or `probe_url` has changed; otherwise the `PUT` only saves the settings and restarts the TTL. A selection waits for probes, so give the request a timeout of 30 seconds or more.
@@ -246,6 +246,7 @@ The reply describes the lease:
   "generation": 1,
   "since": 1760000000.0,
   "switches_today": 0,
+  "ttl": 3600,
   "expires": 1760003600.0,
   "reason": "",
   "port": null
@@ -264,7 +265,8 @@ The reply describes the lease:
 | `generation` | Grows by one every time the exit changes |
 | `since` | Unix time the current exit was first taken |
 | `switches_today` | Changes of exit in the last 24 hours |
-| `expires` | Unix time the lease expires |
+| `ttl` | The `ttl` of the lease, `0` if it never expires |
+| `expires` | Unix time the lease expires, `null` with `ttl` `0` |
 | `reason` | Why the lease is in this state, why it switched or why it did not; may be empty |
 | `port` | The [lease port](#lease-ports-no-login) of this lease, `null` without one |
 
@@ -338,6 +340,7 @@ Nothing restored is trusted as it is:
 - It is lost, and `on_loss` applies, when the proxy leaves the pool and its reserve or is banned, the exit IP differs, the upstream goes down, or `LEASE_LOSS_FAILS` probes fail in a row. One failed check is not a loss. An exit still not seen `RECHECK_SECONDS` (plus `CHECK_TIMEOUT`) after the restored pool has been checked is lost too.
 - A `PUT` does not move a `verifying` lease: it tries to verify the exit and, if that is not possible yet, answers with the `reason` `verifying the restored exit, retry later`. A new exit is selected only after the loss, and not before the restored pool has been checked.
 - Expired leases and bans are dropped. A restored lease expires within `LEASE_TTL_MAX`, and of more than `MAX_SESSIONS` leases those expiring last are kept.
+- A lease with `ttl` `0` is restored without an expiry. Without `STATE_FILE` it does not survive a restart, like any other lease.
 
 The file is replaced atomically and readable by its owner only; keep it private, since `probe_url` may carry secrets of yours. A file that cannot be read (damaged, or of another format version) is logged and ignored, and a failure to write is logged without stopping the pool. One file belongs to one instance: run a single replica.
 

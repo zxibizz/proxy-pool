@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import signal
 import stat
@@ -251,6 +252,18 @@ def test_expired_lease_is_dropped(path, probe, old_proxy):  # noqa: F811
     state.leases.clear()
     assert persist.load(path)
     assert list(state.leases) == ["t"]
+
+
+def test_a_lease_that_never_expires_is_restored(path, probe, clock, old_proxy, monkeypatch):  # noqa: F811
+    p = old_proxy()
+    put(ttl=0)
+    clock.now += 10**9
+    monkeypatch.setattr(persist, "LEASE_TTL_MAX", 600)
+    restart(path)
+    with open(path, encoding="utf-8") as f:
+        assert json.load(f)["leases"][0]["expires"] is None
+    assert (lease().ttl, lease().expires, lease().target.key, lease().state) == (0, math.inf, p.key, "verifying")
+    assert leases.get("s")["expires"] is None
 
 
 def test_config_changes_do_not_reject_the_file(path, probe, make_upstream, monkeypatch):  # noqa: F811

@@ -1,12 +1,13 @@
 """Leases with a faked target probe and clock: candidate filter, selection, limits, loss of the exit, routing."""
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from proxy_pool import checker, leases, state, upstream
+from proxy_pool import checker, leases, state, status, upstream
 from proxy_pool.upstream import Upstream
 
 URL = "https://target.example/ping"
@@ -578,6 +579,29 @@ def test_ttl_delete_and_get(probe, clock, old_proxy):
     assert leases.delete("s") is None and leases.get("s") is None and slow() is None
 
 
+def test_ttl_zero_never_expires(ports, probe, clock, old_proxy):
+    old_proxy()
+    view = put(ttl=0, port=True)
+    assert (view["ttl"], view["expires"], view["port"]) == (0, None, 8090)
+    clock.now += 10**9
+    recheck()
+    assert leases.port_holder(8090) == "s" and leases.route("s")[0] != "none"
+    view = leases.get("s")
+    assert (view["ttl"], view["expires"]) == (0, None)
+    assert [x.name for x in status.lease_snapshot()] == ["s"]
+    assert [x["expires"] for x in json.loads(status.status_json())["leases"]] == [None]
+    assert leases.delete("s")["port"] == 8090
+    assert not state.leases and not state.port_leases
+
+
+def test_put_replaces_a_ttl_of_zero(probe, clock, old_proxy):
+    old_proxy()
+    put(ttl=0)
+    assert put(ttl=100)["expires"] == clock.now + 100
+    clock.now += 100
+    assert leases.get("s") is None
+
+
 def test_max_sessions(probe, clock, old_proxy, monkeypatch):
     monkeypatch.setattr(leases, "MAX_SESSIONS", 2)
     old_proxy()
@@ -845,7 +869,7 @@ def test_default_params(probe):
     {"prefer_egress": "example.com"}, {"prefer_egress": 1}, {"upstreams": "vpn-a"}, {"upstreams": [1]},
     {"prefer_upstream_margin": -1}, {"prefer_upstream_margin": float("nan")}, {"prefer_upstream_margin": "1"},
     {"min_switch_seconds": 1.5}, {"min_switch_seconds": True}, {"max_switches_per_day": -1},
-    {"on_loss": "retry"}, {"ttl": 0}, {"ttl": 86401}, {"ttl": 10**400}, {"surprise": 1},
+    {"on_loss": "retry"}, {"ttl": -1}, {"ttl": 59}, {"ttl": False}, {"ttl": 0.0}, {"ttl": "0"}, {"ttl": 86401}, {"ttl": 10**400}, {"surprise": 1},
 ])
 def test_bad_params(probe, params):
     with pytest.raises(ValueError):

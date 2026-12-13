@@ -3,6 +3,7 @@
 import asyncio
 import http.client
 import json
+import math
 import socket
 import threading
 import time
@@ -112,7 +113,7 @@ def test_unauthorized(request_api, fake, auth, method, path):
 
 
 def test_routes(request_api, fake):
-    state.leases["one"] = SimpleNamespace(name="one", expires=time.time() + 60)
+    state.leases["one"] = SimpleNamespace(name="one", expires=math.inf)  # a lease that never expires is listed
     state.leases["old"] = SimpleNamespace(name="old", expires=time.time() - 1)
     assert request_api("GET", "/sessions") == (200, [{"name": "one"}])
     params = {"probe_url": "https://target.example/"}
