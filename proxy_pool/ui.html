@@ -54,7 +54,7 @@ th.num,td.num{text-align:right}
   <div class="row small" style="gap:6px;flex-direction:column;align-items:flex-start">
     <div>HTTP: <code id="ex-http">curl -x http://HOST:8080 https://example.com/</code></div>
     <div>SOCKS5: <code id="ex-socks">curl -x socks5h://HOST:8080 https://example.com/</code></div>
-    <div>Sticky session (same egress while it lives): <code id="ex-sticky">curl -x http://job1@HOST:8080 https://example.com/</code></div>
+    <div>Sticky session (same egress while it lives): <code id="ex-sticky">curl -x http://job1:sticky@HOST:8080 https://example.com/</code></div>
   </div>
   <div class="note small">HTTPS only (port <span id="ports">443</span>); plain http:// and other ports are rejected. The proxies belong to strangers: never log in through the pool,
     send requests carrying a login, cookie, token or API key through your own trusted proxy or VPN, not through a free pool. Always verify certificates (no <code>-k</code> / <code>verify=False</code>).</div>
@@ -113,7 +113,7 @@ function render() {
   const addr = d.proxy_address || `${host}:${d.listen_port}`;
   $("ex-http").textContent = `curl -x http://${addr} https://example.com/`;
   $("ex-socks").textContent = `curl -x socks5h://${addr} https://example.com/`;
-  $("ex-sticky").textContent = `curl -x http://job1@${addr} https://example.com/`;
+  $("ex-sticky").textContent = `curl -x http://job1:sticky@${addr} https://example.com/`;
   $("ports").textContent = d.allowed_ports.join(", ");
   const state = d.alive >= 20 ? "ok" : d.alive >= 3 ? "warn" : "bad";
   $("dot").className = "dot " + state;

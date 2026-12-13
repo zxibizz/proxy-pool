@@ -66,7 +66,7 @@ class Attempt:
     reply in time; they are penalized only if the request succeeds through another proxy."""
 
     def __init__(self, lease_only=False):
-        self.lease_only = lease_only  # a lease port: without a usable lease the request is refused, never pooled
+        self.lease_only = lease_only  # a lease port or the password "lease": the exit of the lease or a refusal
         self.tried = set()
         self.suspects = []  # (proxy, when, upstream, its downs when the tunnel was opened)
         self.skip = set()  # upstreams that failed to open a connection in this request
@@ -110,15 +110,13 @@ class Attempt:
 
 
 async def connect_via_pool(host, port, session, att):
-    """Opens a tunnel to host:port: through the exit of the session's lease, otherwise through the pool, failing over
-    on errors. Returns (reader, writer, proxy); the proxy is None when a lease exits through an upstream directly."""
+    """Opens a tunnel to host:port. With att.lease_only, session names a lease and only its exit will do; otherwise
+    through the pool, failing over on errors, and session is a sticky session or None. Returns (reader, writer, proxy);
+    the proxy is None when a lease exits through an upstream directly."""
     if att.leased:  # asked again after a silent exit: no other exit may carry this request
         leases.kick_name(session)
         raise ConnectionError("the leased exit did not reply")
-    via, target = leases.route(session, strict=att.lease_only) if session else ("none", None)
-    if via == "none" and att.lease_only:
-        via = "refuse"
-    if via == "none":
+    if not att.lease_only:
         try:
             r, w, p = await dial_through(host, port, att, lambda tried: pick(tried, session))
         except ConnectionError:
@@ -128,9 +126,10 @@ async def connect_via_pool(host, port, session, att):
         if session:
             sticky[session] = (p.key, time.monotonic())
         return r, w, p
-    if via == "refuse":
+    via, target = leases.route(session)
+    if via in ("none", "refuse"):
         stats["lease_refused"] += 1
-        raise LeaseRefused("the lease of this session has no exit")
+        raise LeaseRefused("the lease has no exit")
     att.leased = True
     stats["lease_requests"] += 1
     try:

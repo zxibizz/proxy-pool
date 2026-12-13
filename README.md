@@ -13,7 +13,7 @@
 - **One port, any client.** HTTP `CONNECT` and SOCKS5 on the same port. No SDK and no rotation logic in your code.
 - **Failures are handled for you.** If a proxy cannot open the tunnel, or the server never answers, the request moves to the next proxy before your client notices.
 - **Hostile proxies get banned.** Every check verifies TLS certificates; a proxy caught forging one is confirmed against other proxies and banned.
-- **Sessions when you need them.** Stick to one exit IP by username.
+- **Sessions when you need them.** Stick to one exit IP with the login `<name>:sticky`.
 - **Leases for accounts.** Name your target and get one stable exit that was probed against it, managed over a token-protected [API](#session-leases).
 - **Nothing to install besides Python.** Standard library only, one container, a status page and Prometheus metrics built in.
 
@@ -70,20 +70,28 @@ requests.get("https://example.com/", proxies={"https": "http://localhost:8080"},
 
 Free proxies are slow and flaky by nature. Set timeouts and retry in your client.
 
-### Sticky sessions
+### Logins and sticky sessions
 
-The proxy username names a session. A session keeps using the same proxy, and so the same exit IP, while that proxy stays healthy.
+On the main port the password of the proxy login names the session type, and the username names the session. It works the same with HTTP and SOCKS5.
+
+| Login | What you get |
+|---|---|
+| none (no username and no password) | Rotation: every connection may leave through another exit |
+| `<name>:sticky` | A sticky session: the same proxy while it stays healthy. [Leases](#session-leases) are not looked at, not even one of the same name |
+| `<name>:lease` | [Strictly through the lease](#send-traffic-through-a-lease) `<name>`, or a refusal |
+| anything else | [Refused](#refusals) |
 
 ```bash
-curl -x http://job1@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
-curl -x socks5h://job1:x@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
+curl -x http://job1:sticky@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
+curl -x socks5h://job1:sticky@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
 ```
 
-If the proxy dies, the session moves to another one. An idle session is forgotten after `STICKY_TTL` (30 minutes). Sessions live in memory and do not survive a restart.
+If the proxy of a sticky session dies, the session moves to another one. An idle session is forgotten after `STICKY_TTL` (30 minutes). Sticky sessions live in memory and do not survive a restart.
 
-The password is not authentication. It means something only as the word `lease`, which [routes strictly through a lease](#send-traffic-through-a-lease); any other value is ignored, except one that starts with `egress=`, which is [refused](#refusals).
+The password is not authentication: `sticky` and `lease` are fixed words, matched exactly.
 
-If a [lease](#session-leases) has the same name as the session, the lease decides the exit.
+> [!IMPORTANT]
+> Breaking change: a username without a password, or with any other password, used to be a sticky session (and followed a lease of the same name while there was one). Such a login is now refused. Use `<name>:sticky` or `<name>:lease`.
 
 ### Lease ports (no login)
 
@@ -130,9 +138,9 @@ chromium --proxy-server=http://pool:8090
 | Port not in `ALLOWED_PORTS` | `403` | `0x02` |
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel | `502` | `0x04` |
-| Any other login with the lease's name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
 | Password `lease` or a [lease port](#lease-ports-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
 | Password starting with `egress=`: exit IP pins were removed, use a [lease](#session-leases) | `502` | `0x01` |
+| Any other [login](#logins-and-sticky-sessions) than none, `<name>:sticky` or `<name>:lease` (`proxy-pool: the password names the session type: "sticky" or "lease"`) | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
 ## Session leases
@@ -180,7 +188,7 @@ curl -X POST "$api/sessions/job1/slow" -H "$auth"
 curl -X DELETE "$api/sessions/job1" -H "$auth"
 ```
 
-The `PUT` body is a JSON object; every field is optional, and unknown fields are refused. Without `probe_url` the lease is a sticky session with settings, tied to no target site:
+The `PUT` body is a JSON object; every field is optional, and unknown fields are refused. Without `probe_url` the lease is a stable exit with settings, tied to no target site:
 
 ```sh
 curl -X PUT "$api/sessions/job2" -H "$auth" -H 'Content-Type: application/json' \
@@ -272,15 +280,16 @@ Errors are JSON: `{"error": "..."}`. Connections over `API_MAX_CONNECTIONS` are 
 
 ### Send traffic through a lease
 
-The lease name is the proxy username. Use the word `lease` as the password:
+The lease name is the proxy username, the password is the word `lease`:
 
 ```bash
 curl -x http://job1:lease@localhost:8080 https://example.com/
+curl -x socks5h://job1:lease@localhost:8080 https://example.com/
 ```
 
-This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5 on the main port, exactly like a [lease port](#lease-ports-no-login).
+Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works exactly like a [lease port](#lease-ports-no-login).
 
-Without `lease` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after expiry, `DELETE` or a restart of the pool without [`STATE_FILE`](#persistence), the name is an ordinary sticky session again and **may leave through any address** (with `STATE_FILE` the lease survives a restart and refuses traffic while it is `verifying`). A request through a lease uses its exit or is refused; it is never retried through another one.
+No other [login](#logins-and-sticky-sessions) goes through a lease: `job1:sticky` is a sticky session of its own, whatever leases exist.
 
 A lease name is not a credential: anyone who can reach the proxy port can use it, and the status port shows the leases with their exit IPs.
 
@@ -339,7 +348,7 @@ The [Compose file](examples/docker-compose.yml) and the [Kubernetes manifest](ex
 3. **Score.** Lower is better: time to the server's first reply in checks, plus any extra delay seen on real requests (relative to what is normal for that site), divided by reliability.
 4. **Select.** Many listed addresses share an exit IP, so the best proxy of each exit IP is ranked, and one is picked at random from the top third (at least 10). Diversity of addresses matters more than raw speed.
 5. **Fail over.** Up to `DIAL_ATTEMPTS` proxies per request. If the tunnel opens but the server does not answer the TLS `ClientHello` in time, the same `ClientHello` is replayed through another proxy. Once data flows both ways, nothing is retried.
-6. **Stick.** A named session stays on its proxy.
+6. **Stick.** A sticky session stays on its proxy.
 7. **Keep a reserve.** Good proxies that dropped out are remembered. When fewer than `RESERVE_BELOW` are alive, they are tried first.
 8. **Ban forgers.** A certificate error, during a check or after a client aborts a handshake, is verified against up to two other proxies with different exit IPs. If they see a valid certificate, the offender is banned for `MITM_BAN_SECONDS`. A site with a broken certificate bans nobody.
 

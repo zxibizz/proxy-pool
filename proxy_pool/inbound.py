@@ -39,20 +39,29 @@ def split_hostport(s, default_port):
 
 
 PINS_REMOVED = "egress= pins were removed, use a lease"
+BAD_LOGIN = 'the password names the session type: "sticky" or "lease"'
 
 
 def parse_login(user, password):
-    """(session key, lease, refusal) of a proxy login. The session is the username. The password "lease" binds the
-    connection to the lease <user>, the way a lease port does; any other login names no lease (None). An empty name is
-    a lease nobody has, so a client that lost its lease name is refused rather than sent through the pool. A password
-    that asks for a removed egress= pin is refused: ignoring it would let the client think it is pinned."""
-    refusal = PINS_REMOVED if password.startswith("egress=") else None
-    return user or None, user if password == "lease" else None, refusal
+    """(sticky session, lease, refusal) of a proxy login. The password names the session type, the username the session:
+    "sticky" keeps the sticky session <user> and never looks at leases, "lease" binds the connection to the lease <user>,
+    the way a lease port does. Without a username and a password there is no session. Any other login is refused: a
+    client that lost or mistyped a part of it must not be sent through the pool unnoticed. So is a password that asks for
+    a removed egress= pin, which would let the client think it is pinned."""
+    if password.startswith("egress="):
+        return None, None, PINS_REMOVED
+    if not user and not password:
+        return None, None, None
+    if user and password == "sticky":
+        return user, None, None
+    if user and password == "lease":
+        return None, user, None
+    return None, None, BAD_LOGIN
 
 
 def bind(session, lease):
-    """(session key, Attempt) of a request. With a lease, from a lease port or from the login, the session
-    of the login gives way to the lease's name, and only the exit of that lease will do."""
+    """(session key, Attempt) of a request. With a lease, from a lease port or from the login, the key is the lease's
+    name, and only the exit of that lease will do."""
     if lease is None:
         return session, Attempt()
     return lease, Attempt(lease_only=True)
@@ -79,12 +88,13 @@ async def handle_http(first, cr, cw, lease_port=None):
         name, _, value = h.partition(":")
         if name.strip().lower() == "proxy-authorization":
             kind, _, cred = value.strip().partition(" ")
-            if kind.lower() == "basic":
-                try:
-                    user, _, password = base64.b64decode(cred).decode().partition(":")
-                    session, asked, refusal = parse_login(user, password)
-                except Exception:
-                    pass
+            try:
+                if kind.lower() != "basic":
+                    raise ValueError("not a Basic login")
+                user, _, password = base64.b64decode(cred.strip(), validate=True).decode().partition(":")
+                session, asked, refusal = parse_login(user, password)
+            except ValueError:  # a login that cannot be read is not the same as no login
+                session, asked, refusal = None, None, BAD_LOGIN
     if method.upper() == "CONNECT":
         try:
             host, port = split_hostport(target, 443)
@@ -116,7 +126,7 @@ async def handle_http(first, cr, cw, lease_port=None):
         except ConnectionError as e:
             refused = isinstance(e, LeaseRefused)
             stats["requests_denied" if refused else "requests_fail"] += 1
-            if refused and name is not None:
+            if refused:
                 stats["lease_port_refused"] += lease_port is not None
                 e = f"lease {name} has no exit"
             http_reply(cw, "502 Bad Gateway", f"proxy-pool: {e}")
@@ -163,7 +173,7 @@ async def read_head_with(first, reader):
 
 
 async def socks5_negotiate(cr, cw):
-    """SOCKS5 greeting and request. Returns (host, port, session, lease the login asks for, why the login is refused),
+    """SOCKS5 greeting and request. Returns (host, port, sticky session, lease of the login, why the login is refused),
     or None if the client was already refused."""
     n = (await cr.readexactly(1))[0]
     methods = await cr.readexactly(n)
@@ -231,7 +241,7 @@ async def handle_socks5(cr, cw, lease_port=None):
         refused = isinstance(e, LeaseRefused)
         stats["requests_denied" if refused else "requests_fail"] += 1
         code = 4  # host unreachable
-        if refused and name is not None:
+        if refused:
             stats["lease_port_refused"] += lease_port is not None
             code = 1  # general failure
         cw.write(bytes([5, code, 0, 1]) + bytes(6))

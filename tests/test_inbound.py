@@ -76,10 +76,9 @@ def socks_reply(code):
 
 @pytest.mark.parametrize("auth, session", [
     (None, None),
-    ("alice:", "alice"),
-    ("alice:x", "alice"),
-    (":secret", None),
-])
+    (":", None),
+    ("alice:sticky", "alice"),
+], ids=["no-login", "empty-login", "sticky"])
 def test_http_connect_passes_target_and_session_to_the_pool(pool_calls, auth, session):
     response = serve(connect_request("example.com:443", auth))
 
@@ -116,9 +115,9 @@ def test_http_rejects_a_bad_connect_target(pool_calls, target):
 
 
 @pytest.mark.parametrize("user, password, session", [
-    ("alice", "x", "alice"),
-    ("", "secret", None),
-])
+    ("", "", None),
+    ("alice", "sticky", "alice"),
+], ids=["empty-login", "sticky"])
 def test_socks5_login_names_the_session(pool_calls, user, password, session):
     response = serve(socks_login(user, password))
 
@@ -183,3 +182,45 @@ def test_a_removed_egress_pin_is_refused_over_socks5(pool_calls, user, password)
     assert pool_calls == []
     assert state.stats["requests_denied"] == 1 and state.stats["requests_fail"] == 0
     assert state.stats["active_conns"] == 0
+
+
+BAD_LOGINS = [("alice", ""), ("alice", "x"), ("alice", "Sticky"), ("alice", "sticky "), ("alice", "LEASE"),
+              ("alice", "lease2"), ("", "sticky"), ("", "lease"), ("", "secret")]
+BAD_LOGIN_BODY = b'\r\n\r\nproxy-pool: the password names the session type: "sticky" or "lease"\n'
+
+
+def assert_login_refused(pool_calls):
+    assert pool_calls == []
+    assert state.stats["requests_denied"] == 1 and state.stats["requests_fail"] == 0
+    assert state.stats["active_conns"] == 0
+
+
+@pytest.mark.parametrize("user, password", BAD_LOGINS)
+def test_any_other_login_is_refused_over_http(pool_calls, user, password):
+    response = serve(connect_request("example.com:443", f"{user}:{password}"))
+
+    assert response.startswith(b"HTTP/1.1 502 Bad Gateway") and response.endswith(BAD_LOGIN_BODY)
+    assert_login_refused(pool_calls)
+
+
+@pytest.mark.parametrize("user, password", BAD_LOGINS)
+def test_any_other_login_is_refused_over_socks5(pool_calls, user, password):
+    response = serve(socks_login(user, password))
+
+    assert response == b"\x05\x02" + b"\x01\x00" + socks_reply(1)
+    assert_login_refused(pool_calls)
+
+
+@pytest.mark.parametrize("value", [
+    "Basic " + base64.b64encode(b"alice").decode(),
+    "Basic " + base64.b64encode(b"alice:\xff").decode(),
+    "Basic !!!",
+    "Bearer sticky",
+], ids=["no-password", "not-utf8", "not-base64", "not-basic"])
+def test_an_http_login_that_cannot_be_used_is_not_taken_for_no_login(pool_calls, value):
+    request = f"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: {value}\r\n\r\n".encode()
+
+    response = serve(request)
+
+    assert response.startswith(b"HTTP/1.1 502 Bad Gateway") and response.endswith(BAD_LOGIN_BODY)
+    assert_login_refused(pool_calls)

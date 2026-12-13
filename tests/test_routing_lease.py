@@ -87,7 +87,7 @@ def lease(target=None, name="s", state_="active", **kwargs):
 
 
 def connect(session="s", att=None):
-    att = att or routing.Attempt()
+    att = att or routing.Attempt(lease_only=True)  # the login <session>:lease
     return asyncio.run(routing.connect_via_pool("example.com", 443, session, att))
 
 
@@ -95,7 +95,7 @@ def run_tunnel(dialer, session="s"):
     """connect_via_pool followed by tunnel, as inbound does; returns (client writer, attempt)."""
 
     async def run():
-        att = routing.Attempt()
+        att = routing.Attempt(lease_only=True)
         ur, uw, p = await routing.connect_via_pool("example.com", 443, session, att)
         client = FakeWriter()
         try:
@@ -107,27 +107,30 @@ def run_tunnel(dialer, session="s"):
     return asyncio.run(run())
 
 
-def test_without_a_lease_the_pool_picks_and_remembers_the_proxy(dialer, kicks, make_proxy):
+def test_a_sticky_session_does_not_look_at_the_lease_of_its_name(dialer, kicks, make_proxy):
     best = make_proxy(score=0.1)
     make_proxy(score=0.5)
-    lease(make_proxy(score=0.9), name="other")
+    lease(make_proxy(score=0.9))
 
-    assert connect("s")[2] is best
+    assert connect("s", routing.Attempt())[2] is best
     assert state.sticky["s"][0] == best.key
     assert state.stats["lease_requests"] == 0 and kicks == []
 
 
-def test_an_expired_lease_is_no_lease(dialer, make_proxy):
-    best = make_proxy(score=0.1)
+def test_an_expired_lease_refuses(dialer, make_proxy):
+    make_proxy(score=0.1)
     lease(make_proxy(score=0.9)).expires = time.time() - 1
 
-    assert connect("s")[2] is best
+    with pytest.raises(LeaseRefused):
+        connect("s")
+
+    assert dialer.proxies == [] and state.sticky == {}
 
 
 def test_no_session_has_no_lease(dialer, make_proxy):
     p = make_proxy(egress="198.51.100.1")
 
-    assert connect(None)[2] is p
+    assert connect(None, routing.Attempt())[2] is p
     assert state.stats["lease_requests"] == 0
 
 
@@ -152,7 +155,7 @@ def test_a_failing_lease_proxy_is_not_replaced(dialer, kicks, make_proxy, error,
     mine = make_proxy(score=0.9)
     lease(mine)
     dialer.fail[mine] = error
-    att = routing.Attempt()
+    att = routing.Attempt(lease_only=True)
 
     with pytest.raises(ConnectionError, match=mine.key):
         connect("s", att)
@@ -222,7 +225,7 @@ def test_an_upstream_lease_goes_through_the_upstream_without_a_proxy(dialer, ups
     u = ups()
     make_proxy()
     lease(u)
-    att = routing.Attempt()
+    att = routing.Attempt(lease_only=True)
 
     r, w, p = connect("s", att)
 
@@ -282,7 +285,7 @@ def test_a_silent_lease_exit_is_not_replaced_in_the_tunnel(dialer, kicks, ups, m
 def test_the_retry_of_a_leased_request_ignores_later_lease_changes(dialer, make_proxy):
     mine = make_proxy()
     lease(mine)
-    att = routing.Attempt()
+    att = routing.Attempt(lease_only=True)
     connect("s", att)
     state.leases.clear()
 
@@ -307,9 +310,9 @@ def test_a_reply_through_the_lease_exit_is_relayed_and_counted(dialer, ups, make
 
 
 @pytest.mark.parametrize("request_bytes, reply", [
-    (b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic czp4\r\n\r\n", b"HTTP/1.1 502 Bad Gateway"),
-    (b"\x05\x01\x02" + b"\x01\x01s\x01x" + b"\x05\x01\x00\x03\x0bexample.com\x01\xbb",
-     b"\x05\x02\x01\x00\x05\x04\x00\x01" + b"\x00" * 6),
+    (b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic czpsZWFzZQ==\r\n\r\n", b"HTTP/1.1 502 Bad Gateway"),
+    (b"\x05\x01\x02" + b"\x01\x01s\x05lease" + b"\x05\x01\x00\x03\x0bexample.com\x01\xbb",
+     b"\x05\x02\x01\x00\x05\x01\x00\x01" + b"\x00" * 6),
 ], ids=["http", "socks5"])
 def test_the_client_of_a_refusing_lease_is_denied(request_bytes, reply):
     lease(state_="unavailable")
@@ -634,13 +637,28 @@ def test_the_login_does_not_count_on_a_lease_port_even_with_the_lease_password(d
     assert [p for p, _ in dialer.proxies] == [mine]
 
 
-@pytest.mark.parametrize("password", ["x", "Lease", "lease2"])
-def test_other_passwords_leave_a_name_without_a_lease_to_the_pool(dialer, sessions, make_proxy, password):
-    mine = make_proxy()
+@pytest.mark.parametrize("login, reply", [
+    (http_login, b"HTTP/1.1 200 Connection established\r\n\r\n"),
+    (socks_login, SOCKS_LOGGED_IN + b"\x05\x00\x00\x01" + bytes(6)),
+], ids=["http", "socks5"])
+@pytest.mark.parametrize("state_", ["active", "lost"])
+def test_the_sticky_password_ignores_the_lease_of_the_name(dialer, sessions, make_proxy, login, reply, state_):
+    best = make_proxy(score=0.1)
+    mine = make_proxy(score=0.9)
+    lease(mine if state_ == "active" else None, name="job", state_=state_)
 
-    assert through(inbound.handle_client, http_login("job", password)).endswith(b"server reply")
-    assert sessions == ["job"]
-    assert state.sticky["job"][0] == mine.key
+    assert through(inbound.handle_client, login("job", "sticky")) == reply + b"server reply"
+    assert [p for p, _ in dialer.proxies] == [best]
+    assert state.sticky["job"][0] == best.key
+    assert state.stats["lease_requests"] == 0 and state.stats["lease_refused"] == 0
+
+
+@pytest.mark.parametrize("password", ["", "x", "Lease", "lease2"])
+def test_other_passwords_reach_neither_the_lease_nor_the_pool(dialer, sessions, make_proxy, password):
+    lease(make_proxy(), name="job")
+
+    assert through(inbound.handle_client, http_login("job", password)).startswith(REFUSED_HTTP)
+    assert sessions == [] and dialer.proxies == [] and state.sticky == {}
 
 
 def test_an_egress_pin_is_refused_and_does_not_fall_back_to_the_lease(dialer, sessions, make_proxy):

@@ -721,11 +721,10 @@ async def lease_loop():
             log(f"lease loop error: {e!r}")
 
 
-def route(name, strict=False):
+def route(name):
     """For request routing: ("none", None) without a lease, ("refuse", None) for a lease without a usable exit,
     else ("proxy", Proxy) or ("upstream", Upstream). Never switches: an exit that no longer looks like the chosen one
-    is refused and left to lease_loop. strict (a lease port, the password "lease"): the exit IP the lease recorded must be
-    known and be the one the target has now."""
+    is refused and left to lease_loop. The exit IP the lease recorded must be known and be the one the target has now."""
     lease = leases.get(name)
     if lease is None or lease.expires <= time.time():
         return "none", None
@@ -737,6 +736,6 @@ def route(name, strict=False):
             lease.kicked_at = time.time()
             kick(lease)
         return "refuse", None
-    if strict and not (lease.egress and current.egress == lease.egress):
+    if not (lease.egress and current.egress == lease.egress):
         return "refuse", None
     return _via(current), current
