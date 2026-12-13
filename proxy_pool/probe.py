@@ -18,7 +18,7 @@ from .upstream import Upstream
 from .util import close, ip_literal, log
 
 MAX_URL = 2048
-MAX_REPLY = 64 * 1024  # limit on the reply headers; the body is not read
+MAX_REPLY = 64 * 1024  # limit on what is read of a reply
 LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 LABEL_CHARS = set(string.ascii_lowercase + string.digits + "-_")
 
@@ -75,6 +75,7 @@ class ProbeResult:
     colo: str | None  # Cloudflare data center, from the cf-ray header
     egress: str
     error: str
+    data: bytes = b""  # the reply as far as it was read
 
 
 def parse_head(data):
@@ -96,9 +97,10 @@ def parse_head(data):
         return int(status[1]), headers
 
 
-async def probe(target, url, timeout):
+async def probe(target, url, timeout, until=None):
     """GETs url through target (a Proxy or an Upstream) within timeout seconds. Never raises for a failed probe.
     Stops at the reply headers and closes the connection, so a slow or endless body does not count against anyone.
+    With `until`, the body is read on until until(reply so far) is true, for a caller that needs it.
     A certificate error through a proxy is confirmed through other proxies before returning, outside timeout."""
     egress = target.egress
     direct = isinstance(target, Upstream)
@@ -120,12 +122,12 @@ async def probe(target, url, timeout):
             writer.write(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\n"
                          f"Accept: */*\r\nConnection: close\r\n\r\n".encode("ascii"))
             await writer.drain()
-            while reply is None and len(data) < MAX_REPLY:
+            while len(data) < MAX_REPLY and (reply is None or until is not None and not until(data)):
                 chunk = await reader.read(min(8192, MAX_REPLY - len(data)))
                 if not chunk:
                     break
                 data += chunk
-                reply = parse_head(bytes(data))
+                reply = reply or parse_head(bytes(data))
     except ssl.SSLCertVerificationError as e:
         forged = not direct
         error = f"certificate error: {e}"
@@ -144,4 +146,5 @@ async def probe(target, url, timeout):
     status, headers = reply
     ok = 200 <= status < 400
     _, dash, colo = headers.get("cf-ray", "").rpartition("-")
-    return ProbeResult(ok, status, latency, colo if dash and colo else None, egress, "" if ok else f"HTTP {status}")
+    return ProbeResult(ok, status, latency, colo if dash and colo else None, egress, "" if ok else f"HTTP {status}",
+                       bytes(data))

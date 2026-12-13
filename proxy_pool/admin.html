@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>proxy-pool admin</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f5a524;--bad:#f0506e;--acc:#6ea8fe}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0;color:var(--dim);font-weight:600}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.muted{color:var(--dim)}
+.small{font-size:12px}
+.right{margin-left:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.big{font-size:24px;font-weight:650}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+code{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12.5px;word-break:break-all}
+button{background:var(--acc);color:#0b0d11;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
+button.alt{background:transparent;color:var(--fg);border:1px solid var(--line);padding:6px 10px;font-size:13px}
+button.alt.bad{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:#0b0d11;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%}
+input[type=checkbox]{width:18px;height:18px;margin:0;vertical-align:middle;accent-color:var(--acc)}
+input:disabled{opacity:.5}
+textarea{width:100%;resize:vertical}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:12px 0}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.field.wide{grid-column:1/-1}
+.check{display:flex;gap:8px;align-items:center;cursor:pointer}
+.err{color:var(--bad)}
+table{width:100%;border-collapse:collapse;margin-top:10px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}
+th{color:var(--dim);font-weight:600;font-size:12.5px;white-space:nowrap}
+td.name{font-weight:650;overflow-wrap:anywhere;min-width:130px}
+td.acts{min-width:210px}
+td.acts div{display:flex;gap:6px;flex-wrap:wrap}
+tr.detail td{background:#12141a}
+.line{display:flex;gap:8px;align-items:center;margin-top:8px}
+.line code{flex:1;min-width:0}
+.tag{font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.tag.ok{color:var(--ok)}.tag.warn{color:var(--warn)}.tag.bad{color:var(--bad)}
+#login{max-width:420px;margin:12vh auto 0}
+#login input[type=password]{width:100%;margin:10px 0}
+@media (max-width:860px){
+  main{padding:10px}
+  thead{display:none}
+  table,tbody,tr,td{display:block;width:100%}
+  tr{border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin-top:10px}
+  tr.detail{margin-top:4px}
+  td{border:0;padding:3px 0;display:flex;gap:10px}
+  td[data-label]::before{content:attr(data-label);color:var(--dim);flex:0 0 92px}
+  td.name{font-size:16px;min-width:0}
+  td.acts{min-width:0;padding-top:8px}
+  tr.detail td{display:block;background:none}
+  button.alt{padding:8px 12px}
+  .big{font-size:21px}
+  input,select,textarea{font-size:16px}
+}
+</style>
+</head>
+<body>
+<main>
+<noscript>This page needs JavaScript.</noscript>
+
+<form class="box" id="login" hidden>
+  <h1>proxy-pool</h1>
+  <input type="password" id="token" placeholder="API token" autocomplete="current-password" required>
+  <label class="check"><input type="checkbox" id="remember"> Remember on this device</label>
+  <div class="row" style="margin-top:12px"><button type="submit" id="login-btn">Sign in</button></div>
+  <div class="small err" id="login-err" role="alert"></div>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <span id="dot" class="dot"></span>
+    <h1>proxy-pool</h1>
+    <span class="muted small" id="sub">loading…</span>
+    <button type="button" class="alt right" id="logout">Sign out</button>
+  </header>
+
+  <h2 style="margin-bottom:8px">Pool</h2>
+  <div class="grid" id="cards"></div>
+
+  <form class="box" id="form" novalidate hidden>
+    <h2 id="form-title">New session</h2>
+    <div class="fields">
+      <label class="field">Name
+        <input id="f-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <span class="small muted">1–64 of A-Z a-z 0-9 . _ - ; it is the proxy username.</span>
+      </label>
+      <label class="field">On loss of the exit
+        <select id="f-on_loss"><option value="refuse">refuse connections</option><option value="switch">switch to another exit</option></select>
+        <span class="small muted">What to do when the exit stops working.</span>
+      </label>
+      <div class="field">Lifetime
+        <label class="check"><input type="checkbox" id="f-never"> Never expires</label>
+        <input type="number" id="f-ttl" min="60" aria-label="Seconds the session lives">
+        <span class="small muted">Seconds without a save or a read of the session; traffic does not extend it.</span>
+      </div>
+      <div class="field">Lease port
+        <label class="check"><input type="checkbox" id="f-port"> Give it a proxy port without a login</label>
+        <span class="small muted" id="port-hint"></span>
+      </div>
+      <label class="field wide">Probe URLs
+        <textarea id="f-probe_url" rows="3" placeholder="https://example.com/" autocapitalize="off" spellcheck="false"></textarea>
+        <span class="small muted">Optional, one per line, up to 5: an exit must reach all of them. Empty: the pool's check URL.</span>
+      </label>
+      <div class="field wide">Upstreams that may be the exit
+        <div class="row" id="f-upstreams"></div>
+        <span class="small muted">Proxies are always candidates.</span>
+      </div>
+      <label class="field">Preferred exit IP
+        <input id="f-prefer_egress" autocomplete="off" spellcheck="false">
+        <span class="small muted">Taken if it passes the probe. Optional.</span>
+      </label>
+      <label class="field">Upstream margin, s
+        <input type="number" id="f-prefer_upstream_margin" min="0" max="60" step="any">
+        <span class="small muted">An upstream wins over a proxy that is at most this much faster.</span>
+      </label>
+      <label class="field">Minimum time between switches, s
+        <input type="number" id="f-min_switch_seconds" min="0" max="86400">
+        <span class="small muted">How long an exit is held before “Change exit” works.</span>
+      </label>
+      <label class="field">Switches per day
+        <input type="number" id="f-max_switches_per_day" min="0" max="1000">
+        <span class="small muted">Changes of exit allowed within 24 hours.</span>
+      </label>
+    </div>
+    <div class="row">
+      <button type="submit" id="save">Save</button>
+      <button type="button" class="alt" id="cancel">Cancel</button>
+      <span class="small" id="form-msg" role="status"></span>
+    </div>
+  </form>
+
+  <div class="box">
+    <div class="row"><h2 id="sessions-title">Sessions</h2><button type="button" class="right" id="new">New session</button></div>
+    <div class="small err" id="page-err" role="alert"></div>
+    <table id="table" hidden>
+      <thead><tr><th>Name</th><th>State</th><th>Exit</th><th>Via</th><th>Port</th><th>Generation</th><th>Switches today</th><th>Lifetime</th><th>Reason</th><th>Actions</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="small muted" id="empty" hidden style="margin-top:10px">No sessions yet.</div>
+  </div>
+</div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const KEY = "proxy-pool-token";
+const DEFAULTS = {probe_url: [], prefer_egress: "", upstreams: [], prefer_upstream_margin: 0, min_switch_seconds: 1800,
+  max_switches_per_day: 4, on_loss: "refuse", ttl: 0, port: true};
+let token = "", pool = null, sessions = [], shown = "", editing = null, timer = 0;
+const connectOpen = new Set(), messages = new Map(), busy = new Set();
+
+// Data from the API reaches the page only through textContent and element properties, never as HTML
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
+function stored(kind) {
+  try { return window[kind].getItem(KEY) || ""; } catch { return ""; }
+}
+function store(value, remember) {
+  try {
+    sessionStorage.removeItem(KEY);
+    localStorage.removeItem(KEY);
+    if (value) (remember ? localStorage : sessionStorage).setItem(KEY, value);
+  } catch { /* storage is blocked: the token lives as long as the page */ }
+}
+
+async function api(method, path, body) {
+  const used = token, headers = {Authorization: "Bearer " + used};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, {method, headers, cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body)});
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  if (used !== token) throw new Error("signed out");
+  if (res.status === 401) {
+    signOut("The token was not accepted.");
+    throw new Error("unauthorized");
+  }
+  if (!res.ok) throw new Error((data && data.error) || "HTTP " + res.status);
+  return data;
+}
+
+function signOut(why) {
+  token = "";
+  store("");
+  clearTimeout(timer);
+  pool = null; sessions = []; shown = ""; editing = null;
+  connectOpen.clear(); messages.clear(); busy.clear();
+  $("rows").replaceChildren();
+  $("cards").replaceChildren();
+  $("form").hidden = true;
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("token").value = "";
+  $("login-err").textContent = why || "";
+}
+
+async function signIn(value, remember) {
+  token = value;
+  $("login-btn").disabled = true;
+  $("login-err").textContent = "";
+  try {
+    await api("GET", "sessions");
+    if (remember !== null) store(value, remember);
+    $("login").hidden = true;
+    $("app").hidden = false;
+    await refresh();
+  } catch (e) {
+    if (token) {  // not a refused token: the service did not answer, a stored token stays
+      token = "";
+      $("login").hidden = false;
+      $("login-err").textContent = "Cannot sign in: " + e.message;
+    }
+  } finally {
+    $("login-btn").disabled = false;
+  }
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  const used = token;
+  if (!used) return;
+  try {
+    const [p, s] = await Promise.all([api("GET", "pool"), api("GET", "sessions?settings=1")]);
+    if (used !== token) return;
+    pool = p;
+    sessions = s.sort((a, b) => a.name.localeCompare(b.name));
+    $("page-err").textContent = "";
+    render();
+  } catch (e) {
+    if (used !== token) return;
+    $("dot").className = "dot bad";
+    $("sub").textContent = "no response from the service · " + e.message;
+  }
+  clearTimeout(timer);
+  timer = setTimeout(() => document.hidden ? null : refresh(), 5000);
+}
+
+function duration(s) {
+  if (s < 120) return Math.round(s) + " s";
+  if (s < 7200) return Math.round(s / 60) + " min";
+  if (s < 172800) return +(s / 3600).toFixed(1) + " h";
+  return +(s / 86400).toFixed(1) + " d";
+}
+const proxyAddress = () => pool.proxy_address || `${location.hostname}:${pool.listen_port}`;
+const leaseHost = () => pool.lease_port_host || location.hostname;
+
+function card(title, big, small) {
+  return el("div", {className: "card"}, el("div", {className: "small muted", textContent: title}),
+    el("div", {className: "big", textContent: big}), el("div", {className: "small muted"}, ...small));
+}
+
+function renderPool() {
+  const ups = pool.upstreams, up = ups.filter(u => u.up).length;
+  $("dot").className = "dot " + (pool.alive >= 20 ? "ok" : pool.alive >= 3 ? "warn" : "bad");
+  $("sub").textContent = "proxy " + proxyAddress();
+  $("cards").replaceChildren(
+    card("Alive proxies", pool.alive, [`suspended ${pool.suspended}`]),
+    card("Exit IPs", pool.egress_ips, ["distinct among the alive"]),
+    card("Upstreams", ups.length ? `${up} / ${ups.length}` : "none",
+      ups.length ? ups.map(u => el("div", {className: u.up ? "" : "err",
+        textContent: `${u.name}: ${u.up ? "up" : "down"}${u.exit ? " · " + u.exit : ""} · ${u.conns} conns`})) : ["direct connections"]),
+    card("Lease ports", pool.lease_port_range ? `${pool.lease_ports_used} / ${pool.lease_ports_used + pool.lease_ports_free}` : "off",
+      [pool.lease_port_range ? `used · ${pool.lease_ports_free} free · ${pool.lease_port_range}` : "set LEASE_PORT_RANGE"]),
+    card("Sessions", `${pool.sessions} / ${pool.max_sessions}`, ["used of the limit"]),
+  );
+}
+
+function lifetime(s) {
+  const ttl = s.settings.ttl;
+  if (!ttl) return "never expires";
+  return `${duration(ttl)}, until ${new Date(s.expires * 1000).toLocaleTimeString()}`;
+}
+
+async function copy(text, button) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {  // the clipboard API needs HTTPS or localhost
+      const area = el("textarea", {value: text});
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const done = document.execCommand("copy");
+      area.remove();
+      if (!done) throw new Error("copy refused");
+    }
+    button.textContent = "Copied";
+  } catch {
+    button.textContent = "Copy by hand";
+  }
+  setTimeout(() => button.textContent = "Copy", 1500);
+}
+
+function connectLines(s) {
+  const lines = [["HTTP", `http://${s.name}:lease@${proxyAddress()}`], ["SOCKS5", `socks5h://${s.name}:lease@${proxyAddress()}`]];
+  if (s.port !== null) lines.push(["No login", `http://${leaseHost()}:${s.port}`]);
+  const nodes = lines.map(([label, text]) => {
+    const button = el("button", {type: "button", className: "alt", textContent: "Copy"});
+    button.onclick = () => copy(text, button);
+    return el("div", {className: "line"}, el("span", {className: "small muted", textContent: label}), el("code", {textContent: text}), button);
+  });
+  if (s.settings.port && s.port === null) {
+    nodes.push(el("div", {className: "small muted", textContent: pool.lease_port_range ? "No lease port is free now." : "Lease ports are off (LEASE_PORT_RANGE)."}));
+  }
+  return nodes;
+}
+
+function rowsOf(s) {
+  const tag = {active: "ok", lost: "bad", unavailable: "bad", verifying: "warn"}[s.state] || "";
+  const cell = (label, ...children) => {
+    const td = el("td", {}, el("span", {}, ...children));
+    td.dataset.label = label;
+    return td;
+  };
+  const action = (label, run, extra = "") => el("button", {type: "button", className: "alt " + extra, textContent: label,
+    disabled: busy.has(s.name), onclick: run});
+  const connect = action(connectOpen.has(s.name) ? "Hide" : "Connect", () => {
+    connectOpen.delete(s.name) || connectOpen.add(s.name);
+    render(true);
+  });
+  const rows = [el("tr", {},
+    el("td", {className: "name", textContent: s.name}),
+    cell("State", el("span", {className: "tag " + tag, textContent: s.state})),
+    cell("Exit", s.exit || "—", s.latency != null ? el("div", {className: "small muted", textContent: `${s.latency} s${s.colo ? " · " + s.colo : ""}`}) : ""),
+    cell("Via", s.upstream ? "upstream " + s.upstream : s.via || "—"),
+    cell("Port", s.port === null ? "—" : String(s.port)),
+    cell("Generation", String(s.generation)),
+    cell("Switches", `${s.switches_today} / ${s.settings.max_switches_per_day}`),
+    cell("Lifetime", lifetime(s)),
+    cell("Reason", s.reason || "—"),
+    el("td", {className: "acts"}, el("div", {}, connect,
+      action("Edit", () => openForm(s)),
+      action("Change exit", () => changeExit(s.name)),
+      action("Test", () => test(s.name)),
+      action("Delete", () => remove(s.name), "bad"))))];
+  const details = [];
+  const message = messages.get(s.name);
+  if (message) details.push(el("div", {className: "small" + (message.bad ? " err" : ""), textContent: message.text}));
+  if (connectOpen.has(s.name)) details.push(...connectLines(s));
+  if (details.length) rows.push(el("tr", {className: "detail"}, el("td", {colSpan: 10}, ...details)));
+  return rows;
+}
+
+// The DOM is rebuilt only when something changed, so that a selected text or a pressed button survives the polling
+function render(force) {
+  if (!pool) return;
+  const now = JSON.stringify([pool, sessions]);
+  if (!force && now === shown) return;
+  shown = now;
+  renderPool();
+  $("sessions-title").textContent = `Sessions (${sessions.length})`;
+  $("rows").replaceChildren(...sessions.flatMap(rowsOf));
+  $("table").hidden = !sessions.length;
+  $("empty").hidden = !!sessions.length;
+}
+
+async function act(name, waiting, run) {
+  busy.add(name);
+  messages.set(name, {text: waiting});
+  render(true);
+  try {
+    const result = await run();
+    if (result) messages.set(name, result); else messages.delete(name);
+  } catch (e) {
+    if (!token) return;
+    messages.set(name, {text: e.message, bad: true});
+  }
+  busy.delete(name);
+  render(true);
+  await refresh();
+}
+
+const path = name => "sessions/" + encodeURIComponent(name);
+
+function changeExit(name) {
+  act(name, "Looking for another exit…", async () => {
+    const r = await api("POST", path(name) + "/slow");
+    return {text: r.reason || `exit ${r.exit || "—"}`, bad: r.state !== "active"};
+  });
+}
+
+function test(name) {
+  act(name, "Testing…", async () => {
+    const r = await api("POST", path(name) + "/test");
+    return r.ok ? {text: `Test OK in ${r.seconds} s · exit IP ${r.exit_ip || "not reported"}`}
+      : {text: `Test failed after ${r.seconds} s: ${r.error}`, bad: true};
+  });
+}
+
+function remove(name) {
+  if (!confirm(`Delete the session "${name}"?`)) return;
+  if (editing === name) closeForm();
+  connectOpen.delete(name);
+  act(name, "Deleting…", async () => { await api("DELETE", path(name)); return null; });
+}
+
+const NUMBERS = ["prefer_upstream_margin", "min_switch_seconds", "max_switches_per_day"];
+
+function openForm(session) {
+  editing = session ? session.name : null;
+  const v = session ? session.settings : DEFAULTS;
+  $("form").reset();
+  $("form-title").textContent = session ? `Edit session “${session.name}”` : "New session";
+  $("f-name").value = session ? session.name : "";
+  $("f-name").readOnly = !!session;
+  $("f-probe_url").value = v.probe_url.join("\n");
+  $("f-prefer_egress").value = v.prefer_egress;
+  $("f-on_loss").value = v.on_loss;
+  $("f-never").checked = !v.ttl;
+  $("f-ttl").value = v.ttl || (pool ? pool.lease_ttl : 3600);
+  $("f-ttl").disabled = !v.ttl;
+  if (pool) $("f-ttl").max = pool.lease_ttl_max;
+  $("f-port").checked = v.port;
+  $("port-hint").textContent = pool && !pool.lease_port_range ? "Lease ports are off on this pool (LEASE_PORT_RANGE)."
+    : "For clients that cannot log in to a proxy.";
+  for (const key of NUMBERS) $("f-" + key).value = v[key];
+  const ups = pool ? pool.upstreams : [];
+  $("f-upstreams").replaceChildren(...(ups.length ? ups.map(u => el("label", {className: "check"},
+    el("input", {type: "checkbox", value: u.name, checked: v.upstreams.includes(u.name) || v.upstreams.includes(u.addr)}), u.name))
+    : [el("span", {className: "small muted", textContent: "No upstreams are configured."})]));
+  $("form-msg").textContent = "";
+  $("save").disabled = false;
+  $("form").hidden = false;
+  $("form").scrollIntoView({behavior: "smooth"});
+  if (!session) $("f-name").focus({preventScroll: true});
+}
+
+function closeForm() {
+  editing = null;
+  $("form").hidden = true;
+}
+
+function formError(text) {
+  $("form-msg").className = "small err";
+  $("form-msg").textContent = text;
+}
+
+function formBody() {
+  const body = {
+    probe_url: $("f-probe_url").value.split("\n").map(x => x.trim()).filter(Boolean),
+    prefer_egress: $("f-prefer_egress").value.trim(),
+    upstreams: [...$("f-upstreams").querySelectorAll("input:checked")].map(x => x.value),
+    on_loss: $("f-on_loss").value,
+    port: $("f-port").checked,
+  };
+  if ($("f-never").checked) body.ttl = 0;
+  for (const key of $("f-never").checked ? NUMBERS : ["ttl", ...NUMBERS]) {
+    const input = $("f-" + key);
+    if (input.validity.badInput) throw new Error(key + " must be a number");
+    if (input.value !== "") body[key] = Number(input.value);  // an empty field takes the default
+  }
+  return body;
+}
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  const name = $("f-name").value.trim();
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name) || name === "." || name === "..") {
+    return formError("The name must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' or '-'.");
+  }
+  if (!editing && sessions.some(s => s.name === name) && !confirm(`The session "${name}" exists. Replace its settings?`)) return;
+  const opened = editing, save = $("save");
+  try {
+    const body = formBody();
+    save.disabled = true;
+    $("form-msg").className = "small muted";
+    $("form-msg").textContent = "Saving… choosing an exit may take up to 30 s.";
+    const r = await api("PUT", path(name), body);
+    messages.set(name, {text: `Saved: ${r.state}${r.reason ? " · " + r.reason : ""}`, bad: r.state !== "active"});
+    connectOpen.add(name);
+    if (editing === opened) closeForm();
+  } catch (e) {
+    formError(e.message);
+  }
+  save.disabled = false;
+  await refresh();
+  render(true);
+};
+
+$("f-never").onchange = () => $("f-ttl").disabled = $("f-never").checked;
+$("new").onclick = () => openForm(null);
+$("cancel").onclick = closeForm;
+$("logout").onclick = () => signOut("");
+$("login").onsubmit = event => {
+  event.preventDefault();
+  signIn($("token").value.trim(), $("remember").checked);
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && token && !$("app").hidden) refresh(); });
+
+const saved = stored("sessionStorage") || stored("localStorage");
+if (saved) signIn(saved, null); else $("login").hidden = false;
+</script>
+</body>
+</html>

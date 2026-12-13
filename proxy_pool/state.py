@@ -25,6 +25,7 @@ fail_reasons: dict[str, int] = {}  # check failure reasons since the last rechec
 sticky: dict[str, tuple[str, float]] = {}
 leases: dict[str, "Lease"] = {}  # managed sticky sessions by name, see leases.py
 port_leases: dict[int, str] = {}  # lease port of LEASE_PORT_RANGE -> the name of the lease that holds it
+lease_tests: dict[str, float] = {}  # lease name -> when it was last tested through the API (api.py)
 probe_times: deque = deque()  # times of the lease probes of the last minute
 reserve: dict[str, Proxy] = {}  # removed from the pool but once good; rechecked first when the pool shrinks
 host_ttfb: dict[str, list] = {}  # domain -> [EWMA of the site's latency on top of the proxy's speed, last request time, count]

@@ -36,7 +36,7 @@ def test_import():
     assert proxy_pool.__doc__
 
 
-@pytest.mark.parametrize("name", ["ui.html", "sources.txt"])
+@pytest.mark.parametrize("name", ["ui.html", "admin.html", "sources.txt"])
 def test_package_data(name):
     assert resources.files("proxy_pool").joinpath(name).read_text(encoding="utf-8").strip()
 

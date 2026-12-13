@@ -107,6 +107,23 @@ def metrics_text():
     return "\n".join(out) + "\n"
 
 
+def summary():
+    """The totals of the pool, its upstreams and the lease ports: the part of /status that the web UI shows too."""
+    allp = list(pool.values())
+    live = [p for p in allp if p.ok]
+    used = sum(x.port is not None for x in lease_snapshot())
+    return {
+        "alive": len(live), "egress_ips": len({p.egress or p.host for p in live}), "size": len(allp),
+        "suspended": len(allp) - len(live),
+        "upstreams": [{"name": u.name, "addr": u.spec, "ip": u.ip, "up": u.up, "exit": u.egress, "checks": u.checks,
+                       "conns": u.conns, "downs": u.down_total, "probe_fails": u.downs, "probes": u.gen,
+                       "concurrency": CHECK_CONCURRENCY, **u.counts} for u in UPSTREAMS],
+        "listen_port": LISTEN_PORT, "proxy_address": PROXY_ADDRESS, "allowed_ports": sorted(ALLOWED_PORTS),
+        "lease_port_range": f"{LEASE_PORT_RANGE[0]}-{LEASE_PORT_RANGE[-1]}" if LEASE_PORT_RANGE else "",
+        "lease_ports_used": used, "lease_ports_free": len(LEASE_PORT_RANGE) - used,
+    }
+
+
 def status_json():
     allp = list(pool.values())
     live = sorted((p for p in allp if p.ok), key=lambda p: p.score)
@@ -114,11 +131,9 @@ def status_json():
     top = top_keys()
     now = time.time()
     held = lease_snapshot()
-    used = sum(x.port is not None for x in held)
     return json.dumps({
         "now": now, "started": STARTED,
-        "alive": len(live), "egress_ips": len({p.egress or p.host for p in live}), "size": len(allp),
-        "suspended": len(allp) - len(live), "candidates": stats["candidates"],
+        **summary(), "candidates": stats["candidates"],
         "by_scheme": {sc: sum(1 for p in live if p.scheme == sc) for sc in ("http", "socks4", "socks5")},
         "latency_median": round(lat[len(lat) // 2], 3) if lat else None,
         "score_median": round(live[len(live) // 2].score, 3) if live else None,
@@ -130,14 +145,8 @@ def status_json():
         "refresh_duration": round(stats["refresh_seconds"], 1),
         "refresh_every": REFRESH_SECONDS, "recheck_every": RECHECK_SECONDS,
         "upstream": UPSTREAM, "upstream_up": bool(stats["upstream_up"]),
-        "upstreams": [{"name": u.name, "addr": u.spec, "ip": u.ip, "up": u.up, "exit": u.egress, "checks": u.checks,
-                       "conns": u.conns, "downs": u.down_total, "probe_fails": u.downs, "probes": u.gen,
-                       "concurrency": CHECK_CONCURRENCY, **u.counts} for u in UPSTREAMS],
-        "listen_port": LISTEN_PORT, "proxy_address": PROXY_ADDRESS, "allowed_ports": sorted(ALLOWED_PORTS),
         "active_connections": stats["active_conns"], "sticky_sessions": len(sticky),
         "leases": [leases.view(x) for x in held],
-        "lease_port_range": f"{LEASE_PORT_RANGE[0]}-{LEASE_PORT_RANGE[-1]}" if LEASE_PORT_RANGE else "",
-        "lease_ports_used": used, "lease_ports_free": len(LEASE_PORT_RANGE) - used,
         "lease_port_refused": stats["lease_port_refused"],
         "bytes": {"up": stats["bytes_up"], "down": stats["bytes_down"]},
         "first_byte": {"fail": stats["first_byte_fail"], "retry": stats["first_byte_retry"]},

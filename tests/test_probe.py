@@ -25,7 +25,7 @@ def no_probe_network(monkeypatch):
 def run_probe(monkeypatch):
     """`run_probe(target, *chunks)` probes URL through a fake tunnel that replies with these bytes."""
 
-    def run(target, *chunks, eof=True, url=URL, timeout=1.0, writer=None):
+    def run(target, *chunks, eof=True, url=URL, timeout=1.0, writer=None, until=None):
         writer = writer or FakeWriter()
         calls = []
 
@@ -37,7 +37,7 @@ def run_probe(monkeypatch):
                 return reader, writer
 
             monkeypatch.setattr(probe, "open_upstream" if isinstance(target, Upstream) else "dial", connect)
-            return await probe.probe(target, url, timeout)
+            return await probe.probe(target, url, timeout, until=until)
 
         result = asyncio.run(main())
         return result, writer, calls
@@ -173,6 +173,17 @@ def test_reading_stops_at_the_headers(make_proxy, run_probe, monkeypatch):
 
     assert result.ok
     assert seen == [8192]
+
+
+def test_body_is_read_until_asked_to_stop(make_proxy, run_probe):
+    result, _, _ = run_probe(make_proxy(), reply("200 OK"), eof=False, until=lambda data: b"ip=" in data, timeout=0.2)
+
+    assert result.ok and b"ip=" not in result.data  # the headers count even if the body never comes
+
+    result, _, _ = run_probe(make_proxy(), reply("200 OK", body=b"ip=192.0.2.1\n"), eof=False,
+                             until=lambda data: b"ip=" in data)
+
+    assert result.ok and result.data.endswith(b"ip=192.0.2.1\n") and result.latency < 1.0
 
 
 def test_headers_over_the_limit_fail(make_proxy, run_probe):

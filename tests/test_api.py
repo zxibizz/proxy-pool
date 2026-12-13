@@ -133,7 +133,7 @@ def test_no_such_session(request_api, fake, method, path):
 
 
 @pytest.mark.parametrize("method, path, code", [
-    ("GET", "/", 404), ("GET", "/sessions/", 404), ("GET", "/sessions/one/fast", 404),
+    ("GET", "/nothing", 404), ("GET", "/sessions/", 404), ("GET", "/sessions/one/fast", 404),
     ("POST", "/sessions", 405), ("POST", "/sessions/one", 405), ("GET", "/sessions/one/slow", 405),
     ("PATCH", "/sessions/one", 405),
 ])

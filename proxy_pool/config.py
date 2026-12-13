@@ -36,6 +36,8 @@ TLS_CHECK_HOSTS = [h.strip() for h in env("TLS_CHECK_HOSTS", "github.com,www.wik
 TLS_CHECK_RECENT = env("TLS_CHECK_RECENT", 3)
 MITM_BAN_SECONDS = env("MITM_BAN_SECONDS", 86400)
 PROXY_ADDRESS = env("PROXY_ADDRESS", "")  # proxy address for clients (host:port), used in the examples on the page
+# Host of the lease ports for clients, shown on the web UI (api.py). Empty: the host of PROXY_ADDRESS.
+LEASE_PORT_HOST = env("LEASE_PORT_HOST", "")
 UI_FILE = env("UI_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html"))
 STICKY_TTL = env("STICKY_TTL", 1800.0)
 READY_MIN = env("READY_MIN", 3)

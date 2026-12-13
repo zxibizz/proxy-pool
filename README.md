@@ -164,15 +164,17 @@ With `API_TOKEN_FILE` the token is read from a file at start (a Docker or Kubern
 
 ### Routes
 
-Every request needs `Authorization: Bearer <token>`.
+Every request needs `Authorization: Bearer <token>`, except for the static page of the [web UI](#web-ui).
 
 | Route | Does | Success |
 |---|---|---|
 | `PUT /sessions/<name>` | Create or update a lease, and select an exit if it needs one | `200`, the lease |
 | `GET /sessions/<name>` | Read a lease and restart its TTL | `200`, the lease |
-| `GET /sessions` | List all leases; does not restart any TTL | `200`, an array of leases |
+| `GET /sessions` | List all leases; does not restart any TTL. With `?settings=1` every lease also has `settings`, the `PUT` body that describes it | `200`, an array of leases |
 | `POST /sessions/<name>/slow` | Report the exit as slow and ask for another one | `200`, the lease |
 | `DELETE /sessions/<name>` | Forget a lease | `204`, no body |
+| `POST /sessions/<name>/test` | Fetch `CHECK_URL` once, strictly through the lease's exit; no proxy score changes. At most once in 5 s for a lease, else `429` | `200`, `{"ok", "exit_ip", "seconds", "error"}` |
+| `GET /pool` | Totals of the pool: proxies, exit IPs, upstreams, lease ports, the addresses clients use | `200`, an object |
 
 A name is 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` or `-`.
 
@@ -287,6 +289,16 @@ A `200` does not mean there is an exit: check `state`. A new pool has no proxy o
 
 Errors are JSON: `{"error": "..."}`. Connections over `API_MAX_CONNECTIONS` are closed without a reply, and so are clients that do not send the whole request within `HTTP_REQUEST_DEADLINE`.
 
+### Web UI
+
+The API port also serves a page to manage the pool's sessions, from a computer or a phone: open `http://localhost:8081/` (or `/admin`) and sign in with the API token. It shows the pool (alive proxies, exit IPs, upstreams, lease ports) and the leases, and can create, edit, test and delete them, ask for another exit, and copy the proxy addresses of a session.
+
+To set up a session once and keep using it, create it with "Never expires" and a lease port, then put the address under "Connect" into the client.
+
+The page is static and holds no data: everything it shows comes from the API, with the token. The browser keeps the token until the tab is closed, or on the device with "Remember on this device"; "Sign out" erases it. The token travels with every request, so beyond loopback put the port behind a reverse proxy with HTTPS, and never open it to the internet.
+
+The addresses under "Connect" come from `PROXY_ADDRESS` and `LEASE_PORT_HOST`; without them the page assumes the host it was opened at, which is wrong behind a reverse proxy under another name.
+
 ### Send traffic through a lease
 
 The lease name is the proxy username, the password is the word `lease`:
@@ -386,7 +398,8 @@ Everything is set through environment variables. Durations are in seconds.
 | `LEASE_PORT_RANGE` | empty | Proxy ports without a login, [handed to leases that ask](#lease-ports-no-login): `8090-8099` or `8090`, at most 1000. Empty: off. The old `LEASE_PORTS` setting stops the start with an error |
 | `METRICS_PORT` | `9100` | Status page, JSON, metrics and health endpoints |
 | `ALLOWED_PORTS` | `443` | Comma-separated destination ports. Meant for TLS: the client must speak first, and its first message may be replayed through another proxy |
-| `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page |
+| `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page and in the [web UI](#web-ui) |
+| `LEASE_PORT_HOST` | empty | Host of the lease ports for clients, shown in the web UI. Empty: the host of `PROXY_ADDRESS`, without it the host the page was opened at |
 | `UI_FILE` | bundled `ui.html` | HTML file of the status page |
 
 Removed: the password `egress=<IP>` (use a [lease](#session-leases); such a password is refused) and `AUTH_PORT` (clients that cannot log in use [lease ports](#lease-ports-no-login); a non-zero value stops the start).
@@ -462,7 +475,7 @@ Removed: the password `egress=<IP>` (use a [lease](#session-leases); such a pass
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `API_PORT` | `0` | Port of the [lease API](#session-leases). `0`: off |
+| `API_PORT` | `0` | Port of the [lease API](#session-leases) and the [web UI](#web-ui). `0`: off |
 | `API_LISTEN` | empty | Address the API listens on. Empty: all IPv4 interfaces |
 | `API_TOKEN` | empty | Bearer token of the API |
 | `API_TOKEN_FILE` | empty | File with the token, read at start; takes precedence over `API_TOKEN` |
