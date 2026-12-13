@@ -5,164 +5,340 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>proxy-pool admin</title>
 <style>
-:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f5a524;--bad:#f0506e;--acc:#6ea8fe}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:1200px;margin:0 auto;padding:16px}
-h1{font-size:20px;margin:0}
-h2{font-size:15px;margin:0;color:var(--dim);font-weight:600}
-header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
-.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
-.muted{color:var(--dim)}
-.small{font-size:12px}
-.right{margin-left:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
-.big{font-size:24px;font-weight:650}
-.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-code{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12.5px;word-break:break-all}
-button{background:var(--acc);color:#0b0d11;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
-button.alt{background:transparent;color:var(--fg);border:1px solid var(--line);padding:6px 10px;font-size:13px}
-button.alt.bad{color:var(--bad)}
-button:disabled{opacity:.5;cursor:default}
-input,select,textarea{background:#0b0d11;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%}
-input[type=checkbox]{width:18px;height:18px;margin:0;vertical-align:middle;accent-color:var(--acc)}
-input:disabled{opacity:.5}
-textarea{width:100%;resize:vertical}
-.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:12px 0}
-.field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.field.wide{grid-column:1/-1}
-.check{display:flex;gap:8px;align-items:center;cursor:pointer}
-.err{color:var(--bad)}
-table{width:100%;border-collapse:collapse;margin-top:10px}
-th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}
-th{color:var(--dim);font-weight:600;font-size:12.5px;white-space:nowrap}
-td.name{font-weight:650;overflow-wrap:anywhere;min-width:130px}
-td.acts{min-width:210px}
-td.acts div{display:flex;gap:6px;flex-wrap:wrap}
-tr.detail td{background:#12141a}
-.line{display:flex;gap:8px;align-items:center;margin-top:8px}
-.line code{flex:1;min-width:0}
-.tag{font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
-.tag.ok{color:var(--ok)}.tag.warn{color:var(--warn)}.tag.bad{color:var(--bad)}
-#login{max-width:420px;margin:12vh auto 0}
-#login input[type=password]{width:100%;margin:10px 0}
-@media (max-width:860px){
-  main{padding:10px}
-  thead{display:none}
-  table,tbody,tr,td{display:block;width:100%}
-  tr{border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin-top:10px}
-  tr.detail{margin-top:4px}
-  td{border:0;padding:3px 0;display:flex;gap:10px}
-  td[data-label]::before{content:attr(data-label);color:var(--dim);flex:0 0 92px}
-  td.name{font-size:16px;min-width:0}
-  td.acts{min-width:0;padding-top:8px}
-  tr.detail td{display:block;background:none}
-  button.alt{padding:8px 12px}
-  .big{font-size:21px}
-  input,select,textarea{font-size:16px}
+:root {
+  color-scheme: light dark;
+  --bg:#f5f5fc; --panel:#fff; --ink:#19192f; --muted:#54596f; --line:#dadcec; --edge:#8589a1;
+  --accent:#6146eb; --on:#fff; --link:#492cc3; --tint:#ede9ff; --code:#f0f1f9; --label:#e6e7f5;
+  --ok:#095d33; --warn:#884300; --err:#9d2034; --lost:#64358d;
+  --green:#def5e6; --amber:#fff0d5; --red:#fde4e9; --purple:#f1e5ff;
 }
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#111214; --panel:#1b1c20; --ink:#fafafa; --muted:#b3b5bf; --line:#393b42; --edge:#757983;
+    --accent:#ff914d; --on:#111214; --link:#ffab76; --tint:#402d23; --code:#111214; --label:#2a2b32;
+    --ok:#69df89; --warn:#ffb44f; --err:#ff8278; --lost:#d3aaff;
+    --green:#19392a; --amber:#402f1e; --red:#452328; --purple:#352541;
+  }
+}
+* {box-sizing:border-box; min-width:0}
+[hidden] {display:none!important}
+body {margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+main, header {max-width:1600px; margin:auto; padding:24px 32px}
+header, .row, .brand, button, .tile {display:flex; align-items:center; gap:10px}
+.row {flex-wrap:wrap}
+.bar {background:var(--panel); border-bottom:1px solid var(--line)}
+header {min-height:52px; padding-block:4px; gap:24px}
+.brand {font-size:25px; letter-spacing:-.04em; font-weight:700; flex-shrink:0}
+svg {width:1.25em; height:1.25em; flex:none; vertical-align:middle; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round}
+.logo {width:1.4em; height:1.4em; color:var(--accent); stroke:none; fill:currentColor}
+#sub {padding-left:24px; border-left:1px solid var(--line); color:var(--muted)}
+code {font:1em/1.4 ui-monospace,"SFMono-Regular",Consolas,monospace; font-variant-ligatures:none; user-select:all}
+h1,h2,h3,p {margin:0}
+h1,h2 {font-size:38px; line-height:1.16; letter-spacing:-.045em}
+h3 {font-size:24px; line-height:1.25; letter-spacing:-.025em}
+.right {margin-left:auto}
+.muted, small {color:var(--muted)}
+.small, small {font-size:14px; line-height:1.43}
+.err {color:var(--err)}
+button, input, select {color:inherit; font:inherit; background:var(--panel); border:1px solid var(--edge); border-radius:8px; padding:8px 12px; min-height:44px}
+input::placeholder {color:var(--muted); opacity:1}
+button {cursor:pointer; justify-content:center; min-height:40px; padding:6px 16px; font-weight:600; border-color:var(--line); gap:8px}
+button:hover {background:var(--tint); border-color:var(--accent)}
+button:disabled {opacity:.6; cursor:default}
+.plain {border-color:transparent; background:transparent; padding:4px 8px}
+.primary {background:var(--accent); border-color:transparent; color:var(--on); font-size:18px; min-height:44px; padding-inline:20px}
+.primary:hover {background:var(--accent); filter:brightness(.93)}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+.box, .card {background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 2px 5px #19192f0d; padding:20px 24px}
+#cards {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:12px 0 28px}
+.card {padding:16px clamp(14px,1.55vw,24px)}
+.card .row {font-size:clamp(16px,1.34vw,20px); letter-spacing:-.03em; gap:16px; flex-wrap:nowrap}
+.tile {background:var(--tint); color:var(--link); width:48px; height:46px; justify-content:center; border-radius:12px; flex:none; font-size:21px}
+.big {font-size:clamp(36px,3.5vw,50px); font-weight:700; letter-spacing:-.05em; line-height:1.15; margin:8px 0 2px}
+@media(max-width:959px) {
+  #cards {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:719px) {
+  main,header {padding-inline:16px}
+  main {padding-block:16px}
+  header {min-height:44px; padding-block:0; gap:8px; font-size:14px}
+  .brand {font-size:20px; gap:6px}
+  h1,h2 {font-size:28px; line-height:34px}
+  h3 {font-size:20px}
+  button {min-height:44px; padding-inline:10px}
+  .primary {font-size:15px; padding-inline:12px; gap:4px}
+  .box {padding:12px}
+  #cards {gap:8px; margin-bottom:18px}
+  .card {padding:10px 11px; font-size:14px; border-radius:9px}
+  .card .row {gap:7px; font-size:13px; line-height:1.15}
+  .tile {width:36px; height:34px; border-radius:8px; font-size:17px}
+  .big {font-size:clamp(25px,9vw,36px); line-height:1.1}
+}
+@media(max-width:374px) {
+  .card {padding:8px}
+  .card .row {gap:5px; font-size:13px}
+  .card .tile {width:26px; height:28px}
+}
+#logout {font-size:1.1em; font-weight:500; margin-right:-8px}
+#login {width:min(380px,calc(100% - 32px)); margin:auto; padding:28px}
+body:has(#login:not([hidden])) {display:grid; min-height:100dvh; padding-block:16px}
+#login h1 {margin:16px 0 6px}
+#login p {margin-bottom:24px; font-size:15px}
+#login-btn,#save {width:100%; margin-top:20px}
+#token {border:none; width:100%}
+#login .check {margin-top:14px}
+#page-err:not(:empty), #form-msg:not(:empty), #login-err:not(:empty) {margin-top:12px}
+#empty {text-align:center; padding:48px 24px}
+#empty p {max-width:320px; margin:12px auto 32px; font-size:18px}
+#empty button {margin:auto; width:min(100%,320px)}
+.art {display:flex; align-items:center; justify-content:center; gap:12px; color:var(--link); margin-bottom:24px; font-size:40px}
+.art::before,.art::after {content:""; border-top:2px dashed; width:40px}
+.art svg:first-child {order:-1}
+.art svg:last-child {order:1}
+.art .logo {font-size:50px}
+.art svg {stroke-width:1.2}
+.vpn {background:var(--code); border-radius:8px; margin-top:10px; font-size:16px; color:var(--ink)}
+.vpn:first-child {margin-top:12px}
+.vpn summary {display:flex; gap:6px; padding:4px 12px; cursor:pointer}
+.vpn small {display:block; padding:0 12px 6px}
+.vpn .right {white-space:nowrap}
+.up::before,.down::before {content:""; display:inline-block; margin-right:8px; width:.6em; height:.6em; border-radius:50%; background:#19ad53}
+.down::before {background:var(--err)}
+#quota {border-radius:8px; padding:2px 10px; font-size:17px; background:var(--label); color:var(--muted)}
+#workspace {display:grid; grid-template-columns:29% 1fr; gap:16px; margin-top:14px}
+#rows {padding:16px 6px; max-height:72vh; overflow:auto}
+.item + .item {margin-top:8px; border-top:1px solid var(--line); padding-top:8px}
+.pick {width:100%; text-align:left; border:none; justify-content:start; padding:14px; gap:14px; min-height:80px}
+.pick[aria-current=true] {box-shadow:inset 5px 0 var(--accent); background:var(--tint)}
+.pick .row {gap:6px 12px}
+.pick strong {font-size:18px; letter-spacing:-.03em}
+.caption {display:block; font-weight:400; color:var(--muted); font-size:15px}
+.badge {display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:99px; font-weight:600; line-height:20px; font-size:14px; text-transform:capitalize}
+.badge svg {width:16px; height:16px; stroke-width:2.5}
+.active {color:var(--ok); background:var(--green)}
+.active svg {fill:#19ad53; stroke:none}
+.verifying {color:var(--warn); background:var(--amber)}
+.lost {color:var(--lost); background:var(--purple)}
+.unavailable {color:var(--err); background:var(--red)}
+#inspector>.row h3 {font-size:32px; letter-spacing:-.04em}
+#inspector>.row:first-child {gap:12px}
+.actions {position:relative}
+.more svg {stroke-width:4}
+.menu {position:absolute; top:100%; right:0; padding:6px; z-index:1; box-shadow:0 6px 24px #19192f22; width:174px}
+.menu button {width:100%; justify-content:flex-start}
+.facts {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 12px; margin:16px 0 0}
+dt {font-size:15px; color:var(--muted); font-weight:500}
+dd {font-size:clamp(18px,1.7vw,24px); line-height:1.3; font-weight:700; margin:0; letter-spacing:-.025em}
+.connect {border-top:1px solid var(--line); margin-top:16px; padding-top:16px}
+.test {color:var(--link); border-color:var(--accent)}
+.uri {display:grid; align-items:center; grid-template-columns:106px 1fr auto; gap:14px; background:var(--code); border-radius:8px; margin-top:6px}
+.sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+.uri code span {display:inline-block; max-width:100%; word-break:break-all}
+.uri code { font-size:17px}
+.uri b {font:600 14px/1.4 ui-monospace,monospace; padding:8px 14px; background:var(--label); border-radius:8px; align-self:stretch; display:flex; align-items:center}
+.uri button {min-height:38px; min-width:44px}
+.result:not(:empty) {margin-top:24px; font-size:18px}
+.success {color:var(--ok)}
+.success svg {border:2px solid; border-radius:50%; margin-right:10px; padding:2px; width:25px; height:25px}
+dialog {background:var(--panel); color:var(--ink); padding:0; width:520px; max-width:100%; border:none; border-radius:12px}
+dialog::backdrop {background:#11122466}
+body:has(dialog[open]) {overflow:hidden}
+#form {padding:24px}
+#form-title {font-size:32px}
+.field, fieldset {display:block; font-weight:600; margin:20px 0 0; padding:0; border:none}
+.field>input,.field>select,.field>small {display:block; width:100%; margin-top:6px; font-weight:400}
+input,select {accent-color:var(--accent)}
+.check {display:flex; font-weight:400; align-items:center; gap:10px}
+input[type=checkbox] {min-height:20px; height:20px; width:20px; margin:0; flex:none}
+.input {display:flex; align-items:center; gap:8px; padding-left:12px; border:1px solid var(--edge); background:var(--panel); border-radius:8px; margin-top:6px; color:var(--muted)}
+.input input {flex:1; border:none; color:var(--ink); min-height:42px; padding-inline:6px; font-weight:400}
+.input input:focus {outline:none}
+.input:focus-within {outline:2px solid var(--accent); outline-offset:2px}
+.input button {min-width:42px}
+#add {color:var(--link); font-size:15px; margin-block:-10px; padding-inline:0}
+fieldset small {font-weight:400; display:block}
+.segment {display:flex; background:var(--panel); border:1px solid var(--edge); border-radius:8px; margin:6px 0}
+.segment label {flex:1; text-align:center; padding:9px; cursor:pointer; border-radius:7px}
+.segment label:has(:checked) {background:var(--accent); color:var(--on)}
+.segment label:has(:focus-visible) {outline:2px solid var(--accent); outline-offset:2px}
+.segment input {position:absolute; opacity:0; width:1px; height:1px; min-height:0}
+#f-port {margin-left:auto; appearance:none; width:52px; height:28px; border-radius:24px; background:var(--edge); border:none; padding:3px; cursor:pointer}
+#f-port:checked {background:var(--accent)}
+#f-port::after {display:block; content:""; height:22px; width:22px; border-radius:50%; background:var(--panel)}
+#f-port:checked::after {margin-left:auto}
+#advanced {margin-top:20px; padding-top:12px; border-top:1px solid var(--line)}
+#advanced summary {display:flex; align-items:center; gap:12px; font-weight:600; min-height:44px; cursor:pointer}
+#advanced summary::after {content:""; width:9px; height:9px; border:solid; border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 6px 4px auto}
+#advanced[open] summary::after {transform:rotate(225deg)}
+@media(max-width:1199px) {
+  .pick {gap:8px; padding:10px}
+  .pick .tile {width:34px; height:34px}
+  .pick .row {gap:4px}
+}
+@media(max-width:959px) {
+  #workspace {display:block; margin-top:8px}
+  #rows {background:none; border:none; box-shadow:none; padding:0; max-height:none; overflow:visible}
+  .desktop {display:none}
+  .item+.item {margin-top:10px; padding-top:12px}
+  .item .row {gap:6px}
+  .pick {padding:0; min-height:44px; flex:1; background:transparent; gap:10px}
+  .pick .row {gap:4px 10px}
+  .pick .caption {font-size:14px}
+  .badge {font-size:12px; padding:1px 7px; gap:3px}
+  .badge svg {width:13px; height:13px}
+  .more {min-width:44px; padding:4px}
+  .facts {margin-top:6px; gap:10px; grid-template-columns:1.3fr 1fr .8fr}
+  dt {font-size:13px}
+  dd {font-size:16px}
+  .jump {background:var(--tint); color:var(--link); width:100%; margin-top:14px}
+  .connect {padding-top:10px; margin-top:12px}
+  .uri {grid-template-columns:1fr auto; gap:0; padding-left:10px}
+  .uri b {background:none; padding:6px 0 2px; color:var(--link)}
+  .uri code {font-size:14px; padding-bottom:8px}
+  .uri button {grid-area:1 / 2 / 3; min-height:44px}
+  .result:not(:empty) {font-size:15px}
+}
+@media(max-width:719px) {
+  #sub {display:none}
+  #logout {font-size:14px}
+  .vpn {font-size:12px; margin-top:6px}
+  .vpn:first-child {margin-top:10px}
+  .vpn summary {padding:3px 8px}
+  #sessions-title {font-size:26px}
+  #quota {font-size:13px; padding:2px 6px}
+  #heading {gap:6px}
+  dialog {width:100%; height:100dvh; max-height:100dvh; border-radius:0; background:var(--bg)}
+  #form {padding:0 16px 16px}
+  #form header {padding:4px 16px; margin:0 -16px 22px; border-bottom:1px solid var(--line)}
+  #cancel {display:none}
+  #save {min-height:50px; font-size:18px}
+  .check {margin-block:6px}
+  #form .row:has(#f-port) {min-height:32px}
+  .item .actions {flex-shrink:0}
+  .item .row:has(>.pick) {flex-wrap:nowrap}
+}
+@media(min-width:720px) {#form header {display:none}}
 </style>
 </head>
 <body>
-<main>
 <noscript>This page needs JavaScript.</noscript>
-
-<form class="box" id="login" hidden>
-  <h1>proxy-pool</h1>
-  <input type="password" id="token" placeholder="API token" autocomplete="current-password" required>
-  <label class="check"><input type="checkbox" id="remember"> Remember on this device</label>
-  <div class="row" style="margin-top:12px"><button type="submit" id="login-btn">Sign in</button></div>
-  <div class="small err" id="login-err" role="alert"></div>
+<form id="login" class="box" hidden>
+  <span class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+  <path opacity=".45" d="M1 22 16 14 31 22 16 30Z"/><path opacity=".7" d="M1 16 16 8 31 16 16 24Z"/>
+  <path d="M1 10 16 2 31 10 16 18Z"/></svg>proxy-pool</span>
+  <h1>Sign in</h1>
+  <p class="muted">Use your API token to manage this pool.</p>
+  <label for="token"><strong>API token</strong></label>
+  <div class="input" data-icon="key">
+    <input id="token" type="password" required autocomplete="current-password" spellcheck="false" autocapitalize="off">
+    <button type="button" id="reveal" class="plain" data-icon="eye" aria-label="Show token" aria-pressed="false"></button>
+  </div>
+  <div id="login-err" class="err small" role="alert"></div>
+  <label class="check"><input type="checkbox" id="remember">Remember on this device</label>
+  <button id="login-btn" class="primary">Sign in</button>
 </form>
-
 <div id="app" hidden>
-  <header>
-    <span id="dot" class="dot"></span>
-    <h1>proxy-pool</h1>
-    <span class="muted small" id="sub">loading…</span>
-    <button type="button" class="alt right" id="logout">Sign out</button>
-  </header>
-
-  <h2 style="margin-bottom:8px">Pool</h2>
-  <div class="grid" id="cards"></div>
-
-  <form class="box" id="form" novalidate hidden>
-    <h2 id="form-title">New session</h2>
-    <div class="fields">
-      <label class="field">Name
-        <input id="f-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false">
-        <span class="small muted">1–64 of A-Z a-z 0-9 . _ - ; it is the proxy username.</span>
-      </label>
-      <label class="field">On loss of the exit
-        <select id="f-on_loss"><option value="refuse">refuse connections</option><option value="switch">switch to another exit</option></select>
-        <span class="small muted">What to do when the exit stops working.</span>
-      </label>
-      <div class="field">Lifetime
-        <label class="check"><input type="checkbox" id="f-never"> Never expires</label>
-        <input type="number" id="f-ttl" min="60" aria-label="Seconds the session lives">
-        <span class="small muted">Seconds without a save or a read of the session; traffic does not extend it.</span>
+  <div class="bar"><header>
+    <span class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+  <path opacity=".45" d="M1 22 16 14 31 22 16 30Z"/><path opacity=".7" d="M1 16 16 8 31 16 16 24Z"/>
+  <path d="M1 10 16 2 31 10 16 18Z"/></svg>proxy-pool</span>
+    <code id="sub"></code>
+    <button class="plain right" id="logout" data-icon="logout">Sign out</button>
+  </header></div>
+  <main>
+    <div id="copy-status" class="sr" role="status"></div>
+    <h1>Pool overview</h1>
+    <div class="err" id="page-err" role="alert"></div>
+    <div id="cards"></div>
+    <div id="heading" class="row" hidden>
+      <h2 id="sessions-title">Sessions</h2><span id="quota"></span>
+      <button id="new" class="primary right" data-icon="plus">New session</button>
+    </div>
+    <div id="workspace" hidden>
+      <div class="box" id="rows"></div>
+      <section class="box desktop" id="inspector"></section>
+    </div>
+    <section id="empty" class="box" hidden>
+      <div class="art" aria-hidden="true"></div>
+      <h2>No sessions yet</h2>
+      <p class="muted">Create a session to keep a stable exit IP for your app.</p>
+      <button class="primary" id="first" data-icon="plus">New session</button>
+    </section>
+  </main>
+</div>
+<dialog id="editor" aria-labelledby="form-title">
+  <form id="form" novalidate>
+    <header><span class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+  <path opacity=".45" d="M1 22 16 14 31 22 16 30Z"/><path opacity=".7" d="M1 16 16 8 31 16 16 24Z"/>
+  <path d="M1 10 16 2 31 10 16 18Z"/></svg>proxy-pool</span>
+      <button type="button" id="close" class="plain right" data-icon="close" aria-label="Cancel"></button>
+    </header>
+    <div class="row">
+      <h2 id="form-title">New session</h2>
+      <button type="button" class="plain right" id="cancel">Cancel</button>
+    </div>
+    <label class="field">Name
+      <input id="f-name" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Session name" required>
+    </label>
+    <div class="field">
+      <div class="row">Probe URLs
+        <button type="button" class="plain right" id="add" data-icon="plus">Add URL</button>
       </div>
-      <div class="field">Lease port
-        <label class="check"><input type="checkbox" id="f-port"> Give it a proxy port without a login</label>
-        <span class="small muted" id="port-hint"></span>
+      <div id="probes"></div>
+      <small>Up to 5 URLs. Leave blank to use the pool probe.</small>
+    </div>
+    <fieldset>
+      <legend>On exit loss</legend>
+      <div class="segment">
+        <label><input name="loss" type="radio" value="refuse">Refuse</label>
+        <label><input name="loss" type="radio" value="switch">Switch</label>
       </div>
-      <label class="field wide">Probe URLs
-        <textarea id="f-probe_url" rows="3" placeholder="https://example.com/" autocapitalize="off" spellcheck="false"></textarea>
-        <span class="small muted">Optional, one per line, up to 5: an exit must reach all of them. Empty: the pool's check URL.</span>
-      </label>
-      <div class="field wide">Upstreams that may be the exit
-        <div class="row" id="f-upstreams"></div>
-        <span class="small muted">Proxies are always candidates.</span>
-      </div>
+      <small id="loss-hint"></small>
+    </fieldset>
+    <label class="field">Lifetime
+      <select id="lifetime"><option value="never">Never expires</option><option value="ttl">Set duration</option></select>
+    </label>
+    <label class="field" id="duration" hidden>Duration in seconds
+      <input type="number" id="f-ttl" min="60">
+      <small>Saving or reading the session resets the timer. Traffic does not.</small>
+    </label>
+    <label class="field">
+      <span class="row">Port without login<input type="checkbox" role="switch" class="right" id="f-port"></span>
+      <small id="port-hint"></small>
+    </label>
+    <details id="advanced">
+      <summary data-icon="sliders">Advanced settings</summary>
       <label class="field">Preferred exit IP
         <input id="f-prefer_egress" autocomplete="off" spellcheck="false">
-        <span class="small muted">Taken if it passes the probe. Optional.</span>
+        <small>Used if it passes the probe. Optional.</small>
       </label>
-      <label class="field">Upstream margin, s
+      <fieldset>
+        <legend>VPN upstreams allowed as exits</legend>
+        <div class="row" id="f-upstreams"></div>
+        <small>Proxies are always candidates.</small>
+      </fieldset>
+      <label class="field">VPN speed margin (s)
         <input type="number" id="f-prefer_upstream_margin" min="0" max="60" step="any">
-        <span class="small muted">An upstream wins over a proxy that is at most this much faster.</span>
+        <small>Prefer a VPN even if a proxy is faster by up to this amount.</small>
       </label>
-      <label class="field">Minimum time between switches, s
+      <label class="field">Minimum switch interval (s)
         <input type="number" id="f-min_switch_seconds" min="0" max="86400">
-        <span class="small muted">How long an exit is held before “Change exit” works.</span>
+        <small>How long an exit is held before Change exit works.</small>
       </label>
-      <label class="field">Switches per day
+      <label class="field">Daily switch limit
         <input type="number" id="f-max_switches_per_day" min="0" max="1000">
-        <span class="small muted">Changes of exit allowed within 24 hours.</span>
+        <small>Exit changes allowed within 24 hours.</small>
       </label>
-    </div>
-    <div class="row">
-      <button type="submit" id="save">Save</button>
-      <button type="button" class="alt" id="cancel">Cancel</button>
-      <span class="small" id="form-msg" role="status"></span>
-    </div>
+    </details>
+    <div id="form-msg" role="status"></div>
+    <button class="primary" id="save">Create session</button>
   </form>
-
-  <div class="box">
-    <div class="row"><h2 id="sessions-title">Sessions</h2><button type="button" class="right" id="new">New session</button></div>
-    <div class="small err" id="page-err" role="alert"></div>
-    <table id="table" hidden>
-      <thead><tr><th>Name</th><th>State</th><th>Exit</th><th>Via</th><th>Port</th><th>Generation</th><th>Switches today</th><th>Lifetime</th><th>Reason</th><th>Actions</th></tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <div class="small muted" id="empty" hidden style="margin-top:10px">No sessions yet.</div>
-  </div>
-</div>
-</main>
+</dialog>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const KEY = "proxy-pool-token";
-const DEFAULTS = {probe_url: [], prefer_egress: "", upstreams: [], prefer_upstream_margin: 0, min_switch_seconds: 1800,
-  max_switches_per_day: 4, on_loss: "refuse", ttl: 0, port: true};
-let token = "", pool = null, sessions = [], shown = "", editing = null, timer = 0;
-const connectOpen = new Set(), messages = new Map(), busy = new Set();
-
 // Data from the API reaches the page only through textContent and element properties, never as HTML
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -170,6 +346,65 @@ function el(tag, props, ...children) {
   node.append(...children);
   return node;
 }
+
+const paths = {
+  bolt:"M14 2 4 14h7l-1 8 10-12h-7z",
+  server:"M5 2h14q3 0 3 3v2q0 3-3 3H5q-3 0-3-3V5q0-3 3-3Zm0 12h14q3 0 3 3v2q0 3-3 3H5q-3 0-3-3v-2q0-3 3-3ZM6 6h.1M6 18h.1",
+  shield:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6z",
+  plug:"M8 2v6m8-6v6M5 8h14v4a7 7 0 0 1-14 0zM12 19v3",
+  play:"M6 3v18l15-9z",
+  globe:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 4-6 16 0 20 6-4 6-16 0-20",
+  clock:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+  layers:"M2 7 12 2l10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  swap:"M3 6h3q3 0 6 6t6 6h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
+  refresh:"M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2m-1 6a9 9 0 0 0 17 2",
+  logout:"M14 6V4q0-2-2-2H4Q2 2 2 4v16q0 2 2 2h8q2 0 2-2v-2M10 12h12m-5-5 5 5-5 5",
+  bag:"M4 8h16l1 12q0 2-2 2H5q-2 0-2-2zM8 11V6a4 4 0 0 1 8 0v5",
+  terminal:"M3 5l7 7-7 7m10 0h8",
+  plus:"M12 4v16M4 12h16",
+  next:"M9 5l7 7-7 7",
+  more:"M5 12h.1M12 12h.1M19 12h.1",
+  copy:"M10 8h10q2 0 2 2v10q0 2-2 2H10q-2 0-2-2V10q0-2 2-2ZM15 5V4q0-2-2-2H4Q2 2 2 4v9q0 2 2 2h1",
+  edit:"M3 21l1-5L17 3q2-2 4 0t0 4L8 20z",
+  active:"M12 6a6 6 0 1 0 .1 0",
+  verifying:"M12 3a9 9 0 0 1 0 18M6 5h.1M3 10h.1M4 16h.1M7 20h.1",
+  lost:"M8 3v4M3 8h4m10 9h4m-5 1v4M11 8l4-4a4 4 0 0 1 6 6l-4 4M7 10l-4 4a4 4 0 0 0 6 6l4-4",
+  unavailable:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v6m0 4h.1",
+  check:"M4 12l5 5L20 6",
+  close:"M5 5l14 14M5 19 19 5",
+  eye:"M2 12q10-15 20 0-10 15-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  key:"M9 11a7 7 0 1 1 5 5l-2 2h-2v2H8v2H2v-4zM16 7h.1",
+  laptop:"M4 17V6q0-2 2-2h12q2 0 2 2v11M2 17h20q0 3-2 3H4q-2 0-2-3",
+  link:"M9 15l6-6M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3",
+  sliders:"M2 6h4m4 0h12M2 18h12m4 0h4M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  svg.append(path);
+  return svg;
+}
+for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(node.dataset.icon));
+
+function tile(name) {
+  return el("span", {className:"tile"}, icon(name));
+}
+function card(symbol, title, big, ...notes) {
+  const node = el("div", {className:"card"}, el("strong", {className:"row"}, tile(symbol), title));
+  if (big != null) node.append(el("div", {className:"big"}, big));
+  node.append(el("div", {className:"muted"}, ...notes));
+  return node;
+}
+
+const KEY = "proxy-pool-token";
+const DEFAULTS = {probe_url: [], prefer_egress: "", upstreams: [], prefer_upstream_margin: 0, min_switch_seconds: 1800,
+  max_switches_per_day: 4, on_loss: "refuse", ttl: 0, port: true};
+let token = "", pool = null, sessions = [], shown = "", editing = null, timer = 0;
+const messages = new Map(), busy = new Set();
 
 function stored(kind) {
   try { return window[kind].getItem(KEY) || ""; } catch { return ""; }
@@ -201,13 +436,19 @@ function signOut(why) {
   store("");
   clearTimeout(timer);
   pool = null; sessions = []; shown = ""; editing = null;
-  connectOpen.clear(); messages.clear(); busy.clear();
+  selected = expanded = lastPool = ""; messages.clear(); busy.clear();
   $("rows").replaceChildren();
   $("cards").replaceChildren();
-  $("form").hidden = true;
+  $("editor").close();
   $("app").hidden = true;
   $("login").hidden = false;
+  $("inspector").replaceChildren();
+  $("heading").hidden = $("workspace").hidden = $("empty").hidden = true;
+  $("sub").textContent = $("page-err").textContent = "";
   $("token").value = "";
+  $("token").type = "password";
+  $("reveal").setAttribute("aria-pressed", "false");
+  $("token").focus();
   $("login-err").textContent = why || "";
 }
 
@@ -218,6 +459,7 @@ async function signIn(value, remember) {
   try {
     await api("GET", "sessions");
     if (remember !== null) store(value, remember);
+    $("token").value = "";
     $("login").hidden = true;
     $("app").hidden = false;
     await refresh();
@@ -240,13 +482,19 @@ async function refresh() {
     const [p, s] = await Promise.all([api("GET", "pool"), api("GET", "sessions?settings=1")]);
     if (used !== token) return;
     pool = p;
-    sessions = s.sort((a, b) => a.name.localeCompare(b.name));
+    const updated = new Map(s.map(item => [item.name, item]));
+    for (const prev of sessions) {
+      const next = updated.get(prev.name);
+      if (!next || (messages.get(prev.name)?.test && (next.exit !== prev.exit || next.generation !== prev.generation))) {
+        messages.delete(prev.name);
+      }
+    }
+    sessions = s;
     $("page-err").textContent = "";
     render();
   } catch (e) {
     if (used !== token) return;
-    $("dot").className = "dot bad";
-    $("sub").textContent = "no response from the service · " + e.message;
+    $("page-err").textContent = "no response from the service · " + e.message;
   }
   clearTimeout(timer);
   timer = setTimeout(() => document.hidden ? null : refresh(), 5000);
@@ -261,31 +509,10 @@ function duration(s) {
 const proxyAddress = () => pool.proxy_address || `${location.hostname}:${pool.listen_port}`;
 const leaseHost = () => pool.lease_port_host || location.hostname;
 
-function card(title, big, small) {
-  return el("div", {className: "card"}, el("div", {className: "small muted", textContent: title}),
-    el("div", {className: "big", textContent: big}), el("div", {className: "small muted"}, ...small));
-}
-
-function renderPool() {
-  const ups = pool.upstreams, up = ups.filter(u => u.up).length;
-  $("dot").className = "dot " + (pool.alive >= 20 ? "ok" : pool.alive >= 3 ? "warn" : "bad");
-  $("sub").textContent = "proxy " + proxyAddress();
-  $("cards").replaceChildren(
-    card("Alive proxies", pool.alive, [`suspended ${pool.suspended}`]),
-    card("Exit IPs", pool.egress_ips, ["distinct among the alive"]),
-    card("Upstreams", ups.length ? `${up} / ${ups.length}` : "none",
-      ups.length ? ups.map(u => el("div", {className: u.up ? "" : "err",
-        textContent: `${u.name}: ${u.up ? "up" : "down"}${u.exit ? " · " + u.exit : ""} · ${u.conns} conns`})) : ["direct connections"]),
-    card("Lease ports", pool.lease_port_range ? `${pool.lease_ports_used} / ${pool.lease_ports_used + pool.lease_ports_free}` : "off",
-      [pool.lease_port_range ? `used · ${pool.lease_ports_free} free · ${pool.lease_port_range}` : "set LEASE_PORT_RANGE"]),
-    card("Sessions", `${pool.sessions} / ${pool.max_sessions}`, ["used of the limit"]),
-  );
-}
-
 function lifetime(s) {
   const ttl = s.settings.ttl;
-  if (!ttl) return "never expires";
-  return `${duration(ttl)}, until ${new Date(s.expires * 1000).toLocaleTimeString()}`;
+  if (!ttl) return "Never expires";
+  return `${duration(ttl)}, until ${new Date(s.expires * 1000).toLocaleString()}`;
 }
 
 async function copy(text, button) {
@@ -298,24 +525,39 @@ async function copy(text, button) {
       area.style.opacity = "0";
       document.body.append(area);
       area.select();
-      const done = document.execCommand("copy");
-      area.remove();
-      if (!done) throw new Error("copy refused");
+      try {
+        if (!document.execCommand("copy")) throw new Error("copy refused");
+      } finally {
+        area.remove();
+      }
     }
-    button.textContent = "Copied";
+    if (document.activeElement === document.body) button.focus({preventScroll:true});
+    button.replaceChildren(icon("check"));
+    button.setAttribute("aria-label", "Copied");
+    $("copy-status").textContent = "Copied";
   } catch {
-    button.textContent = "Copy by hand";
+    button.replaceChildren(icon("unavailable"));
+    button.setAttribute("aria-label", "Copy by hand");
+    button.closest(".connect").querySelector(".result").textContent = "Select the address and copy it manually.";
   }
-  setTimeout(() => button.textContent = "Copy", 1500);
+  clearTimeout(button.resetTimer);
+  button.resetTimer = setTimeout(() => {
+    $("copy-status").textContent = "";
+    button.replaceChildren(icon("copy"));
+    button.setAttribute("aria-label", button.title);
+  }, 2000);
 }
 
 function connectLines(s) {
   const lines = [["HTTP", `http://${s.name}:lease@${proxyAddress()}`], ["SOCKS5", `socks5h://${s.name}:lease@${proxyAddress()}`]];
   if (s.port !== null) lines.push(["No login", `http://${leaseHost()}:${s.port}`]);
   const nodes = lines.map(([label, text]) => {
-    const button = el("button", {type: "button", className: "alt", textContent: "Copy"});
+    const button = el("button", {type:"button", className:"plain", title:"Copy " + label}, icon("copy"));
+    button.setAttribute("aria-label", button.title);
     button.onclick = () => copy(text, button);
-    return el("div", {className: "line"}, el("span", {className: "small muted", textContent: label}), el("code", {textContent: text}), button);
+    const split = text.indexOf("@") + 1;
+    const code = el("code", {}, el("span", {}, text.slice(0, split)), el("span", {}, text.slice(split)));
+    return el("div", {className:"uri"}, el("b", {}, label), code, button);
   });
   if (s.settings.port && s.port === null) {
     nodes.push(el("div", {className: "small muted", textContent: pool.lease_port_range ? "No lease port is free now." : "Lease ports are off (LEASE_PORT_RANGE)."}));
@@ -323,56 +565,183 @@ function connectLines(s) {
   return nodes;
 }
 
-function rowsOf(s) {
-  const tag = {active: "ok", lost: "bad", unavailable: "bad", verifying: "warn"}[s.state] || "";
-  const cell = (label, ...children) => {
-    const td = el("td", {}, el("span", {}, ...children));
-    td.dataset.label = label;
-    return td;
-  };
-  const action = (label, run, extra = "") => el("button", {type: "button", className: "alt " + extra, textContent: label,
-    disabled: busy.has(s.name), onclick: run});
-  const connect = action(connectOpen.has(s.name) ? "Hide" : "Connect", () => {
-    connectOpen.delete(s.name) || connectOpen.add(s.name);
-    render(true);
+const mobile = matchMedia("(max-width:959px)");
+let selected = "", expanded = "", lastPool = "";
+mobile.onchange = () => render(true);
+
+function renderPool() {
+  const summary = JSON.stringify(pool);
+  if (summary === lastPool) return;
+  lastPool = summary;
+  $("sub").textContent = proxyAddress();
+  const focused = document.activeElement.closest(".vpn")?.dataset.name;
+  const open = [...$("cards").querySelectorAll("details[open]")].map(node => node.dataset.name);
+  const upstreams = pool.upstreams.map(u => {
+    const details = el("details", {className:"vpn", open:open.includes(u.name)},
+      el("summary", {}, u.name, el("span", {className:u.up ? "right up" : "right down"}, u.up ? "Up" : "Down")),
+      el("small", {}, [u.exit, u.conns + " connections"].filter(Boolean).join(" · ")));
+    details.dataset.name = u.name;
+    return details;
   });
-  const rows = [el("tr", {},
-    el("td", {className: "name", textContent: s.name}),
-    cell("State", el("span", {className: "tag " + tag, textContent: s.state})),
-    cell("Exit", s.exit || "—", s.latency != null ? el("div", {className: "small muted", textContent: `${s.latency} s${s.colo ? " · " + s.colo : ""}`}) : ""),
-    cell("Via", s.upstream ? "upstream " + s.upstream : s.via || "—"),
-    cell("Port", s.port === null ? "—" : String(s.port)),
-    cell("Generation", String(s.generation)),
-    cell("Switches", `${s.switches_today} / ${s.settings.max_switches_per_day}`),
-    cell("Lifetime", lifetime(s)),
-    cell("Reason", s.reason || "—"),
-    el("td", {className: "acts"}, el("div", {}, connect,
-      action("Edit", () => openForm(s)),
-      action("Change exit", () => changeExit(s.name)),
-      action("Test", () => test(s.name)),
-      action("Delete", () => remove(s.name), "bad"))))];
-  const details = [];
-  const message = messages.get(s.name);
-  if (message) details.push(el("div", {className: "small" + (message.bad ? " err" : ""), textContent: message.text}));
-  if (connectOpen.has(s.name)) details.push(...connectLines(s));
-  if (details.length) rows.push(el("tr", {className: "detail"}, el("td", {colSpan: 10}, ...details)));
-  return rows;
+  const ports = pool.lease_port_range;
+  $("cards").replaceChildren(
+    card("bolt", "Live proxies", pool.alive, pool.suspended + " suspended"),
+    card("server", "Exit IPs", pool.egress_ips, "Distinct addresses"),
+    card("shield", "VPN upstreams", upstreams.length ? null : "None", ...upstreams),
+    card("plug", "Session ports", ports ? pool.lease_ports_used + " / " + (pool.lease_ports_used + pool.lease_ports_free) : "Off",
+      ports ? ports.replace("-", "–") : "Set LEASE_PORT_RANGE")
+  );
+  if (focused) upstreams.find(node => node.dataset.name === focused)?.firstChild.focus({preventScroll:true});
+  $("cards").lastChild.title = ports ? pool.lease_ports_free + " free" : "";
+  if (pool.alive < 20) $("cards").querySelector(".big").style.color = pool.alive < 3 ? "var(--err)" : "var(--warn)";
 }
 
-// The DOM is rebuilt only when something changed, so that a selected text or a pressed button survives the polling
+function button(label, symbol, onclick, className = "") {
+  return el("button", {type:"button", className, onclick}, symbol ? icon(symbol) : "", label);
+}
+function badge(state) {
+  return el("span", {className:"badge " + state}, icon(state), state);
+}
+function sessionIcon(name) {
+  if (/shop|store/i.test(name)) return "bag";
+  if (/crawl|scrap|script/i.test(name)) return "terminal";
+  if (/browser|web/i.test(name)) return "globe";
+  return "layers";
+}
+function facts(s, compact = false) {
+  const fields = [["Exit IP", s.exit || "—"], ["Via", s.upstream || s.via || "—"], ["Port", s.port ?? "—"]];
+  if (!compact) fields.push(["Generation", s.generation], ["Changes today", s.switches_today + " / " + s.settings.max_switches_per_day],
+    ["Lifetime", lifetime(s)]);
+  return el("dl", {className:"facts"}, ...fields.map(([label, value]) =>
+    el("div", {}, el("dt", {}, label), el("dd", {}, value))));
+}
+
+function dismissMenu() {
+  const menu = document.querySelector(".menu:not([hidden])");
+  if (!menu) return;
+  menu.hidden = true;
+  menu.previousElementSibling.setAttribute("aria-expanded", "false");
+  return menu.previousElementSibling;
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest(".actions")) dismissMenu();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") dismissMenu()?.focus();
+});
+function actions(s) {
+  const edit = button("Edit", "edit", () => {
+    dismissMenu()?.focus();
+    openForm(s);
+  });
+  const change = button("Change exit", "swap", () => changeExit(s.name));
+  const menu = el("div", {className:"box menu", hidden:true});
+  const more = button("", "more", () => {
+    const opening = menu.hidden;
+    dismissMenu();
+    if (opening) {
+      menu.hidden = false;
+      more.setAttribute("aria-expanded", "true");
+      menu.firstChild.focus();
+    }
+  }, "more");
+  more.setAttribute("aria-label", "More actions for " + s.name);
+  more.setAttribute("aria-expanded", "false");
+  const group = el("div", {className:"row right actions"});
+  (mobile.matches ? menu : group).append(edit, change);
+  menu.append(button("Delete", "", () => remove(s.name), "err"));
+  menu.addEventListener("click", () => dismissMenu());
+  group.append(more, menu);
+  for (const b of group.querySelectorAll("button")) b.disabled = busy.has(s.name);
+  return group;
+}
+
+function connection(s) {
+  const testButton = button("Test", "play", () => test(s.name), "test right");
+  testButton.disabled = busy.has(s.name);
+  const result = el("div", {className:"row result muted", role:"status"});
+  const message = messages.get(s.name);
+  if (message) {
+    if (message.ok) result.append(el("strong", {className:"success"}, icon("check"), "OK"));
+    if (message.bad) result.classList.add("err");
+    result.append(message.text);
+  }
+  return el("div", {className:"connect", tabIndex:-1},
+    el("div", {className:"row"}, el("h3", {}, "Connect"), testButton), ...connectLines(s), result);
+}
+function details(s) {
+  const nodes = [facts(s)];
+  if (s.reason) nodes.push(el("div", {className:"muted"}, s.reason));
+  if (s.latency != null) nodes.push(el("small", {}, [s.latency + " s", s.colo].filter(Boolean).join(" · ")));
+  return [...nodes, connection(s)];
+}
+
+function sessionItem(s) {
+  const phone = mobile.matches, open = expanded === s.name;
+  const item = el("div", {className:phone ? "item box" : "item"});
+  const caption = (s.state === "active" ? s.exit : s.reason || s.exit) || "—";
+  const pick = button("", "", () => {
+    selected = s.name;
+    if (phone) expanded = open ? "" : s.name;
+    render(true);
+  }, "pick");
+  pick.dataset.name = s.name;
+  pick.setAttribute(phone ? "aria-expanded" : "aria-current", String(phone ? open : selected === s.name));
+  pick.append(tile(sessionIcon(s.name)), el("span", {},
+    el("span", {className:"row"}, el("strong", {}, s.name), badge(s.state)),
+    phone && (open || s.state === "active") ? "" : el("span", {className:"caption"}, caption)));
+  if (!phone) {
+    pick.append(el("span", {className:"right"}, icon("next")));
+    item.append(pick);
+    return item;
+  }
+  item.append(el("div", {className:"row"}, pick, actions(s)));
+  if (open) item.append(...details(s));
+  else if (s.state === "active") {
+    item.append(facts(s, true));
+    if (s.reason) item.append(el("small", {}, s.reason));
+    item.append(button("Connect", "plug", () => {
+      expanded = selected = s.name;
+      render(true);
+      const section = $("rows").querySelector(".connect");
+      section.focus();
+      section.scrollIntoView({block:"nearest"});
+    }, "jump"));
+  }
+  return item;
+}
+
+// Keep the connection strings selectable when only pool counters change.
 function render(force) {
   if (!pool) return;
-  const now = JSON.stringify([pool, sessions]);
+  renderPool();
+  const now = JSON.stringify([sessions, proxyAddress(), leaseHost(), pool.lease_port_range, pool.max_sessions]);
   if (!force && now === shown) return;
   shown = now;
-  renderPool();
-  $("sessions-title").textContent = `Sessions (${sessions.length})`;
-  $("rows").replaceChildren(...sessions.flatMap(rowsOf));
-  $("table").hidden = !sessions.length;
-  $("empty").hidden = !!sessions.length;
+  const current = sessions.find(s => s.name === selected) || sessions[0];
+  selected = current?.name || "";
+  if (!sessions.some(s => s.name === expanded)) expanded = "";
+  $("heading").hidden = $("workspace").hidden = !current;
+  $("empty").hidden = !!current;
+  $("quota").textContent = sessions.length + " / " + pool.max_sessions;
+  const focus = document.activeElement;
+  const item = focus.closest(".item");
+  const name = item?.querySelector(".pick").dataset.name;
+  const restore = focus.closest("#workspace") && (focus.closest(".menu") ? "more" : focus.classList[0]);
+  $("rows").replaceChildren(...sessions.map(sessionItem));
+  $("inspector").replaceChildren();
+  if (current && !mobile.matches) {
+    $("inspector").append(el("div", {className:"row"}, el("h3", {}, current.name), badge(current.state), actions(current)),
+      ...details(current));
+  }
+  if (restore) {
+    const target = name ? [...document.querySelectorAll(".pick")].find(b => b.dataset.name === name)?.closest(".item") : $("inspector");
+    const button = target?.querySelector("." + restore);
+    if (button && !button.disabled) button.focus({preventScroll:true});
+  }
 }
-
 async function act(name, waiting, run) {
+  if (mobile.matches) expanded = name;
   busy.add(name);
   messages.set(name, {text: waiting});
   render(true);
@@ -385,6 +754,9 @@ async function act(name, waiting, run) {
   }
   busy.delete(name);
   render(true);
+  if (mobile.matches && expanded === name && !$("editor").open) {
+    $("rows").querySelector(".result")?.scrollIntoView({block:"nearest"});
+  }
   await refresh();
 }
 
@@ -398,73 +770,129 @@ function changeExit(name) {
 }
 
 function test(name) {
+  const before = sessions.find(s => s.name === name);
   act(name, "Testing…", async () => {
     const r = await api("POST", path(name) + "/test");
-    return r.ok ? {text: `Test OK in ${r.seconds} s · exit IP ${r.exit_ip || "not reported"}`}
-      : {text: `Test failed after ${r.seconds} s: ${r.error}`, bad: true};
+    const current = sessions.find(s => s.name === name);
+    if (!current || current.exit !== before.exit || current.generation !== before.generation) return null;
+    return r.ok ? {test:true, ok:true, text: `${r.seconds} s · exit ${r.exit_ip || "not reported"}`}
+      : {test:true, text: `Test failed after ${r.seconds} s: ${r.error}`, bad: true};
   });
 }
 
 function remove(name) {
   if (!confirm(`Delete the session "${name}"?`)) return;
-  if (editing === name) closeForm();
-  connectOpen.delete(name);
   act(name, "Deleting…", async () => { await api("DELETE", path(name)); return null; });
 }
 
+function updateProbes() {
+  const rows = [...$("probes").children];
+  $("add").disabled = rows.length >= 5;
+  rows.forEach((row, i) => {
+    row.querySelector("input").setAttribute("aria-label", "Probe URL " + (i + 1));
+    row.lastChild.setAttribute("aria-label", "Remove URL " + (i + 1));
+    row.lastChild.hidden = rows.length === 1;
+  });
+}
+function addProbe(value) {
+  const input = el("input", {value, placeholder:"https://example.org/", autocapitalize:"off", spellcheck:false});
+  const row = el("div", {className:"input"}, icon("link"), input, button("", "close", () => {
+    row.remove();
+    updateProbes();
+    $("add").focus();
+  }, "plain"));
+  $("probes").append(row);
+  updateProbes();
+  return input;
+}
+$("add").onclick = () => addProbe("").focus();
+function lossHint() {
+  $("loss-hint").textContent = $("form").elements.loss.value === "refuse"
+    ? "Block connections until the exit recovers." : "Try another exit if this one stops working.";
+}
+for (const radio of $("form").elements.loss) radio.onchange = lossHint;
+function setDuration() {
+  $("duration").hidden = $("f-ttl").disabled = $("lifetime").value === "never";
+}
+$("lifetime").onchange = setDuration;
+$("reveal").onclick = () => {
+  const reveal = $("token").type === "password";
+  $("token").type = reveal ? "text" : "password";
+  $("reveal").setAttribute("aria-pressed", String(reveal));
+};
+document.querySelector(".art").append(icon("laptop"), document.querySelector(".logo").cloneNode(true), icon("globe"));
 const NUMBERS = ["prefer_upstream_margin", "min_switch_seconds", "max_switches_per_day"];
 
 function openForm(session) {
   editing = session ? session.name : null;
   const v = session ? session.settings : DEFAULTS;
   $("form").reset();
-  $("form-title").textContent = session ? `Edit session “${session.name}”` : "New session";
+  $("form-title").textContent = session ? "Edit session" : "New session";
+  $("save").textContent = session ? "Save changes" : "Create session";
+  $("advanced").open = false;
   $("f-name").value = session ? session.name : "";
   $("f-name").readOnly = !!session;
-  $("f-probe_url").value = v.probe_url.join("\n");
+  $("probes").replaceChildren();
+  (v.probe_url.length ? v.probe_url : [""]).forEach(addProbe);
   $("f-prefer_egress").value = v.prefer_egress;
-  $("f-on_loss").value = v.on_loss;
-  $("f-never").checked = !v.ttl;
+  $("form").elements.loss.value = v.on_loss;
+  lossHint();
+  $("lifetime").value = v.ttl ? "ttl" : "never";
   $("f-ttl").value = v.ttl || (pool ? pool.lease_ttl : 3600);
-  $("f-ttl").disabled = !v.ttl;
+  setDuration();
   if (pool) $("f-ttl").max = pool.lease_ttl_max;
   $("f-port").checked = v.port;
   $("port-hint").textContent = pool && !pool.lease_port_range ? "Lease ports are off on this pool (LEASE_PORT_RANGE)."
-    : "For clients that cannot log in to a proxy.";
+    : "Use a dedicated port without credentials.";
   for (const key of NUMBERS) $("f-" + key).value = v[key];
   const ups = pool ? pool.upstreams : [];
   $("f-upstreams").replaceChildren(...(ups.length ? ups.map(u => el("label", {className: "check"},
     el("input", {type: "checkbox", value: u.name, checked: v.upstreams.includes(u.name) || v.upstreams.includes(u.addr)}), u.name))
     : [el("span", {className: "small muted", textContent: "No upstreams are configured."})]));
+  $("save").before($("form-msg"));
   $("form-msg").textContent = "";
-  $("save").disabled = false;
-  $("form").hidden = false;
-  $("form").scrollIntoView({behavior: "smooth"});
+  $("save").disabled = $("cancel").disabled = $("close").disabled = false;
+  $("editor").showModal();
+  $("editor").scrollTop = 0;
   if (!session) $("f-name").focus({preventScroll: true});
 }
 
 function closeForm() {
   editing = null;
-  $("form").hidden = true;
+  $("editor").close();
 }
 
 function formError(text) {
   $("form-msg").className = "small err";
   $("form-msg").textContent = text;
+  const key = [...NUMBERS, "prefer_egress", "ttl"].find(k => text.includes(k));
+  let field = key ? $("f-" + key) : null;
+  if (text.startsWith("The name")) field = $("f-name");
+  if (/upstreams/i.test(text)) field = $("f-upstreams").querySelector("input");
+  if (/url|probe|host|port 443|invalid port/i.test(text)) {
+    const probes = [...$("probes").querySelectorAll("input")].filter(input => input.value.trim());
+    field = probes.find(input => !/^https:\/\//i.test(input.value.trim())) || probes[0];
+  }
+  if (field?.closest("details")) $("advanced").open = true;
+  if (field) field.setAttribute("aria-describedby", "form-msg");
+  const anchor = field?.closest(".field, fieldset");
+  if (anchor) anchor.after($("form-msg"));
+  $("form-msg").scrollIntoView({block:"nearest"});
+  field?.focus();
 }
 
 function formBody() {
   const body = {
-    probe_url: $("f-probe_url").value.split("\n").map(x => x.trim()).filter(Boolean),
+    probe_url: [...$("probes").querySelectorAll("input")].map(x => x.value.trim()).filter(Boolean),
     prefer_egress: $("f-prefer_egress").value.trim(),
     upstreams: [...$("f-upstreams").querySelectorAll("input:checked")].map(x => x.value),
-    on_loss: $("f-on_loss").value,
+    on_loss: $("form").elements.loss.value,
     port: $("f-port").checked,
   };
-  if ($("f-never").checked) body.ttl = 0;
-  for (const key of $("f-never").checked ? NUMBERS : ["ttl", ...NUMBERS]) {
+  if ($("f-ttl").disabled) body.ttl = 0;
+  for (const key of $("f-ttl").disabled ? NUMBERS : ["ttl", ...NUMBERS]) {
     const input = $("f-" + key);
-    if (input.validity.badInput) throw new Error(key + " must be a number");
+    if (!input.validity.valid) throw new Error(key + ": " + input.validationMessage);
     if (input.value !== "") body[key] = Number(input.value);  // an empty field takes the default
   }
   return body;
@@ -472,30 +900,41 @@ function formBody() {
 
 $("form").onsubmit = async event => {
   event.preventDefault();
+  $("save").before($("form-msg"));
+  for (const field of $("form").querySelectorAll("[aria-describedby]")) field.removeAttribute("aria-describedby");
   const name = $("f-name").value.trim();
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name) || name === "." || name === "..") {
     return formError("The name must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' or '-'.");
   }
   if (!editing && sessions.some(s => s.name === name) && !confirm(`The session "${name}" exists. Replace its settings?`)) return;
-  const opened = editing, save = $("save");
+  const save = $("save");
   try {
     const body = formBody();
-    save.disabled = true;
+    save.disabled = $("cancel").disabled = $("close").disabled = true;
     $("form-msg").className = "small muted";
     $("form-msg").textContent = "Saving… choosing an exit may take up to 30 s.";
     const r = await api("PUT", path(name), body);
     messages.set(name, {text: `Saved: ${r.state}${r.reason ? " · " + r.reason : ""}`, bad: r.state !== "active"});
-    connectOpen.add(name);
-    if (editing === opened) closeForm();
+    selected = expanded = name;
+    closeForm();
   } catch (e) {
-    formError(e.message);
+    if (token) formError(e.message);
   }
-  save.disabled = false;
+  save.disabled = $("cancel").disabled = $("close").disabled = false;
   await refresh();
   render(true);
+  if (!$("editor").open && selected === name) {
+    const pick = [...document.querySelectorAll(".pick")].find(node => node.dataset.name === name);
+    pick?.scrollIntoView({block:"nearest"});
+  }
 };
 
-$("f-never").onchange = () => $("f-ttl").disabled = $("f-never").checked;
+$("editor").oncancel = event => {
+  if ($("save").disabled) event.preventDefault();
+  else editing = null;
+};
+$("first").onclick = () => openForm(null);
+$("close").onclick = closeForm;
 $("new").onclick = () => openForm(null);
 $("cancel").onclick = closeForm;
 $("logout").onclick = () => signOut("");

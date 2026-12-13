@@ -46,10 +46,12 @@ The pool starts empty and fills as proxies pass their checks; until then request
 until curl -fs http://localhost:9100/readyz; do sleep 2; done
 ```
 
-Then open <http://localhost:9100/> for the status page.
+Then open the [status page](http://localhost:9100/) to check pool health, filter proxies and run a test request.
 
 > [!WARNING]
 > Neither of these ports has authentication. On a machine that others can reach, publish them on loopback only: `-p 127.0.0.1:8080:8080 -p 127.0.0.1:9100:9100`.
+
+![Pool status with live proxy scores, latency and reliability](docs/screenshots/status.png)
 
 ## Usage
 
@@ -292,6 +294,13 @@ Errors are JSON: `{"error": "..."}`. Connections over `API_MAX_CONNECTIONS` are 
 ### Web UI
 
 The API port also serves a page to manage the pool's sessions, from a computer or a phone: open `http://localhost:8081/` (or `/admin`) and sign in with the API token. It shows the pool (alive proxies, exit IPs, upstreams, lease ports) and the leases, and can create, edit, test and delete them, ask for another exit, and copy the proxy addresses of a session.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/admin-dark.png">
+  <img src="docs/screenshots/admin-light.png" alt="Session details, connection strings and a successful exit test">
+</picture>
+
+*The session manager follows your system theme. On [mobile](docs/screenshots/admin-mobile.png), tap a session name for details or Connect to copy an address.*
 
 To set up a session once and keep using it, create it with "Never expires" and a lease port, then put the address under "Connect" into the client.
 

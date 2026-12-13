@@ -5,71 +5,173 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>proxy-pool</title>
 <style>
-:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a7;--ok:#3ecf8e;--warn:#f5a524;--bad:#f0506e;--acc:#6ea8fe}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:16px}
-h1{font-size:20px;margin:0}
-h2{font-size:15px;margin:0 0 10px;color:var(--dim);font-weight:600}
-header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
-.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
-.muted{color:var(--dim)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
-.big{font-size:24px;font-weight:650}
-.small{font-size:12px}
-.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
-code{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12.5px;word-break:break-all}
-.note{border-left:3px solid var(--warn);padding:6px 10px;margin-top:10px;background:#1d1a12;border-radius:4px}
-button{background:var(--acc);color:#0b0d11;border:0;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:14px}
-button:disabled{opacity:.5;cursor:default}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-input,select{background:#0b0d11;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
-input{flex:1;min-width:160px}
-table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-th{color:var(--dim);font-weight:600;cursor:pointer;user-select:none;font-size:12.5px}
-th.num,td.num{text-align:right}
-.scroll{overflow-x:auto}
-.tag{font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
-.lat-ok{color:var(--ok)}.lat-mid{color:var(--warn)}.lat-bad{color:var(--bad)}
-#test-out{margin-top:10px}
-.sm{display:none}
-@media (max-width:640px){main{padding:10px}.hm{display:none}.sm{display:block}th,td{padding:6px 5px;font-size:13px}.big{font-size:21px}code{font-size:11.5px}}
+:root {
+  color-scheme: light dark;
+  --bg:#f5f5fc; --panel:#fff; --ink:#19192f; --muted:#54596f; --line:#dadcec; --edge:#8589a1;
+  --accent:#6146eb; --on:#fff; --link:#492cc3; --tint:#ede9ff; --code:#f0f1f9; --label:#e6e7f5;
+  --ok:#095d33; --warn:#884300; --err:#9d2034; --lost:#64358d;
+  --green:#def5e6; --amber:#fff0d5; --red:#fde4e9; --purple:#f1e5ff;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#111214; --panel:#1b1c20; --ink:#fafafa; --muted:#b3b5bf; --line:#393b42; --edge:#757983;
+    --accent:#ff914d; --on:#111214; --link:#ffab76; --tint:#402d23; --code:#111214; --label:#2a2b32;
+    --ok:#69df89; --warn:#ffb44f; --err:#ff8278; --lost:#d3aaff;
+    --green:#19392a; --amber:#402f1e; --red:#452328; --purple:#352541;
+  }
+}
+* {box-sizing:border-box; min-width:0}
+[hidden] {display:none!important}
+body {margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+main, header {max-width:1600px; margin:auto; padding:24px 32px}
+header, .row, .brand, button, .tile {display:flex; align-items:center; gap:10px}
+.row {flex-wrap:wrap}
+.bar {background:var(--panel); border-bottom:1px solid var(--line)}
+header {min-height:52px; padding-block:4px; gap:24px}
+.brand {font-size:25px; letter-spacing:-.04em; font-weight:700; flex-shrink:0}
+svg {width:1.25em; height:1.25em; flex:none; vertical-align:middle; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round}
+.logo {width:1.4em; height:1.4em; color:var(--accent); stroke:none; fill:currentColor}
+#sub {padding-left:24px; border-left:1px solid var(--line); color:var(--muted)}
+code {font:1em/1.4 ui-monospace,"SFMono-Regular",Consolas,monospace; font-variant-ligatures:none; user-select:all}
+h1,h2,h3,p {margin:0}
+h1,h2 {font-size:38px; line-height:1.16; letter-spacing:-.045em}
+h3 {font-size:24px; line-height:1.25; letter-spacing:-.025em}
+.right {margin-left:auto}
+.muted, small {color:var(--muted)}
+.small, small {font-size:14px; line-height:1.43}
+.err {color:var(--err)}
+button, input, select {color:inherit; font:inherit; background:var(--panel); border:1px solid var(--edge); border-radius:8px; padding:8px 12px; min-height:44px}
+input::placeholder {color:var(--muted); opacity:1}
+button {cursor:pointer; justify-content:center; min-height:40px; padding:6px 16px; font-weight:600; border-color:var(--line); gap:8px}
+button:hover {background:var(--tint); border-color:var(--accent)}
+button:disabled {opacity:.6; cursor:default}
+.plain {border-color:transparent; background:transparent; padding:4px 8px}
+.primary {background:var(--accent); border-color:transparent; color:var(--on); font-size:18px; min-height:44px; padding-inline:20px}
+.primary:hover {background:var(--accent); filter:brightness(.93)}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+.box, .card {background:var(--panel); border:1px solid var(--line); border-radius:12px; box-shadow:0 2px 5px #19192f0d; padding:20px 24px}
+#cards {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:12px 0 24px}
+.card {padding:16px clamp(14px,1.55vw,24px)}
+.card .row {font-size:clamp(16px,1.34vw,20px); letter-spacing:-.03em; gap:16px; flex-wrap:nowrap}
+.tile {background:var(--tint); color:var(--link); width:48px; height:46px; justify-content:center; border-radius:12px; flex:none; font-size:21px}
+.big {font-size:clamp(36px,3.5vw,50px); font-weight:700; letter-spacing:-.05em; line-height:1.15; margin:8px 0 2px}
+@media(max-width:959px) {
+  #cards {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:719px) {
+  main,header {padding-inline:16px}
+  main {padding-block:16px}
+  header {min-height:44px; padding-block:0; gap:8px; font-size:14px}
+  .brand {font-size:20px; gap:6px}
+  h1,h2 {font-size:28px; line-height:34px}
+  h3 {font-size:20px}
+  button {min-height:44px; padding-inline:10px}
+  .primary {font-size:15px; padding-inline:12px; gap:4px}
+  .box {padding:12px}
+  #cards {gap:8px; margin-bottom:18px}
+  .card {padding:10px 12px 12px; font-size:14px; border-radius:9px}
+  .card .row {font-size:14px; gap:10px; line-height:1.15}
+  .tile {width:36px; height:34px; border-radius:8px; font-size:17px}
+  .big {font-size:clamp(25px,8.8vw,36px); line-height:1.1}
+}
+@media(max-width:374px) {
+  .card {padding:8px}
+  .card .row {gap:5px; font-size:13px}
+  .card .tile {width:26px; height:28px}
+}
+#sub {display:flex; gap:10px; align-items:center}
+.dot {width:10px; height:10px; border-radius:50%; background:var(--muted); flex:none}
+.dot.ok {background:#19ad53}
+.dot.warn {background:var(--warn)}
+.dot.bad {background:var(--err)}
+#cards {grid-template-columns:repeat(6,minmax(0,1fr)); gap:12px}
+.card {padding:14px}
+.card .row {font-size:16px; gap:8px}
+.tile {width:34px; height:34px; font-size:16px; border-radius:9px}
+.big {font-size:30px}
+.card .muted {font-size:14px; line-height:1.4}
+.vpn {font-size:13px; letter-spacing:-.02em}
+.box {margin-bottom:18px}
+.box h2 {font-size:24px}
+#test-out {flex:1 1 300px}
+#q {flex:1 1 240px; max-width:420px; margin-left:auto}
+.scroll {overflow:auto; margin-block:14px}
+table {width:100%; border-collapse:collapse; text-align:left}
+th,td {padding:10px 12px; white-space:nowrap; border-bottom:1px solid var(--line)}
+th {background:var(--code); font-size:14px; color:var(--muted); padding-block:2px}
+th:not([data-k]) {padding-block:10px}
+th button {display:inline-flex; padding:4px 0}
+th[aria-sort] button {color:var(--link)}
+th[aria-sort=ascending] button::after {content:"↑"}
+th[aria-sort=descending] button::after {content:"↓"}
+.num {text-align:right}
+tbody tr:hover {background:var(--bg)}
+.tag {border-radius:6px; padding:3px 8px; color:var(--link); background:var(--tint); font-size:14px; font-weight:600}
+.lat-ok {color:var(--ok)}
+.lat-mid {color:var(--warn)}
+.lat-bad {color:var(--err)}
+.note {border-radius:8px; padding:12px; color:var(--warn); background:var(--amber); margin-top:12px}
+code {background:var(--code); color:var(--ink); padding:2px 6px; border-radius:4px}
+.usage {margin-bottom:16px}
+.usage summary {cursor:pointer; color:var(--link); font-weight:600; padding-block:8px}
+.examples {display:grid; gap:8px; margin-top:16px}
+.sm {display:none}
+@media(max-width:1279px) {#cards {grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:959px) {
+  #cards {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .hm {display:none}
+  .sm {display:block}
+  td {white-space:normal}
+  header {flex-wrap:wrap; gap:4px; padding-block:8px}
+  #sub {border:0; padding:0; width:100%}
+}
+@media(max-width:719px) {
+  #cards {grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+  .card {padding:10px}
+  .card .row {font-size:14px}
+  .card .muted,.sm {font-size:13px}
+  .big {font-size:24px}
+  .tile {width:28px; height:28px}
+  .box h2 {font-size:20px}
+  #test-out {order:1}
+  #q {flex:1 1 120px}
+  #tbl-title {width:100%}
+  th,td {padding-inline:5px; font-size:14px}
+}
 </style>
 </head>
 <body>
+<noscript>This page needs JavaScript.</noscript>
+<div class="bar"><header>
+  <span class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+  <path opacity=".45" d="M1 22 16 14 31 22 16 30Z"/><path opacity=".7" d="M1 16 16 8 31 16 16 24Z"/>
+  <path d="M1 10 16 2 31 10 16 18Z"/></svg>proxy-pool</span>
+  <div id="sub"><span class="dot" id="dot"></span><span id="info">Loading…</span></div>
+</header></div>
 <main>
-<header>
-  <span id="dot" class="dot"></span>
-  <h1>proxy-pool</h1>
-  <span class="muted" id="sub">loading…</span>
-</header>
-
-<div class="grid" id="cards"></div>
-
-<div class="box">
-  <h2>How to use</h2>
-  <div class="row small" style="gap:6px;flex-direction:column;align-items:flex-start">
-    <div>HTTP: <code id="ex-http">curl -x http://HOST:8080 https://example.com/</code></div>
-    <div>SOCKS5: <code id="ex-socks">curl -x socks5h://HOST:8080 https://example.com/</code></div>
-    <div>Sticky session (same egress while it lives): <code id="ex-sticky">curl -x http://job1:sticky@HOST:8080 https://example.com/</code></div>
+<h1>Pool status</h1>
+<div id="cards"></div>
+<div class="box row">
+  <h2>Test request</h2>
+  <div id="test-out" class="small muted" role="status">Fetches a Cloudflare page through the pool and shows the proxy, egress IP and time taken.</div>
+  <button id="test-btn" class="primary right" data-icon="play">Test</button>
+</div>
+<details class="usage">
+  <summary>How to use the pool safely</summary>
+  <div class="examples small">
+    <div>HTTP: <code id="ex-http">curl -x http://pool.example.org:8080 https://example.com/</code></div>
+    <div>SOCKS5: <code id="ex-socks">curl -x socks5h://pool.example.org:8080 https://example.com/</code></div>
+    <div>Sticky session (same egress while it lives): <code id="ex-sticky">curl -x http://job1:sticky@pool.example.org:8080 https://example.com/</code></div>
   </div>
-  <div class="note small">HTTPS only (port <span id="ports">443</span>); plain http:// and other ports are rejected. The proxies belong to strangers: never log in through the pool,
-    send requests carrying a login, cookie, token or API key through your own trusted proxy or VPN, not through a free pool. Always verify certificates (no <code>-k</code> / <code>verify=False</code>).</div>
-</div>
-
+  <div class="note small">HTTPS only (port <span id="ports">443</span>); plain http:// and other ports are rejected. The proxies belong to strangers. Never log in through the pool.
+    Send requests carrying a login, cookie, token or API key through your own trusted proxy or VPN. Always verify certificates (no <code>-k</code> / <code>verify=False</code>).</div>
+</details>
 <div class="box">
-  <div class="row"><h2 style="margin:0">Test request through the pool</h2><button id="test-btn">Test</button></div>
-  <div id="test-out" class="small muted">Fetches a Cloudflare page through the pool and shows the proxy, egress IP and time taken.</div>
-</div>
-
-<div class="box">
-  <h2 id="tbl-title">Alive proxies</h2>
-  <div class="row" style="margin-bottom:10px">
-    <input id="q" placeholder="filter: address or egress IP">
-    <select id="scheme"><option value="">all types</option><option>http</option><option>socks5</option><option>socks4</option></select>
+  <div class="row">
+    <h2 id="tbl-title">Live proxies</h2>
+    <input id="q" aria-label="Filter by address or egress IP" placeholder="Filter by address or egress IP">
+    <select id="scheme" aria-label="Proxy type"><option value="">All types</option><option>http</option><option>socks5</option><option>socks4</option></select>
   </div>
   <div class="scroll"><table>
     <thead><tr>
@@ -90,7 +192,50 @@ th.num,td.num{text-align:right}
 </main>
 
 <script>
+"use strict";
 const $ = id => document.getElementById(id);
+// Data from the API reaches the page only through textContent and element properties, never as HTML
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
+const paths = {
+  bolt:"M14 2 4 14h7l-1 8 10-12h-7z",
+  server:"M5 2h14q3 0 3 3v2q0 3-3 3H5q-3 0-3-3V5q0-3 3-3Zm0 12h14q3 0 3 3v2q0 3-3 3H5q-3 0-3-3v-2q0-3 3-3ZM6 6h.1M6 18h.1",
+  shield:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6z",
+  plug:"M8 2v6m8-6v6M5 8h14v4a7 7 0 0 1-14 0zM12 19v3",
+  play:"M6 3v18l15-9z",
+  globe:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 4-6 16 0 20 6-4 6-16 0-20",
+  clock:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+  layers:"M2 7 12 2l10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  swap:"M3 6h3q3 0 6 6t6 6h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3",
+  refresh:"M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2m-1 6a9 9 0 0 0 17 2",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  svg.append(path);
+  return svg;
+}
+for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(node.dataset.icon));
+
+function tile(name) {
+  return el("span", {className:"tile"}, icon(name));
+}
+function card(symbol, title, big, ...notes) {
+  const node = el("div", {className:"card"}, el("strong", {className:"row"}, tile(symbol), title));
+  if (big != null) node.append(el("div", {className:"big"}, big));
+  node.append(el("div", {className:"muted"}, ...notes));
+  return node;
+}
+
 const host = location.hostname || "127.0.0.1";
 let data = null, sortK = "score", sortDir = 1, lastOk = 0;
 
@@ -104,8 +249,9 @@ function ago(ts) {
 function dur(min) { return min < 60 ? min + " min" : min < 1440 ? (min / 60).toFixed(1) + " h" : (min / 1440).toFixed(1) + " d"; }
 function bytes(n) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; }
 function latClass(x) { return x < 2 ? "lat-ok" : x < 4 ? "lat-mid" : "lat-bad"; }
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
-function card(title, big, small) { return `<div class="card"><div class="small muted">${title}</div><div class="big">${big}</div><div class="small muted">${small || ""}</div></div>`; }
+function cell(content, className = "") {
+  return el("td", {className}, content);
+}
 
 function render() {
   const d = data;
@@ -117,41 +263,58 @@ function render() {
   $("ports").textContent = d.allowed_ports.join(", ");
   const state = d.alive >= 20 ? "ok" : d.alive >= 3 ? "warn" : "bad";
   $("dot").className = "dot " + state;
-  $("sub").textContent = `proxy ${addr} · up ${dur(Math.round((d.now - d.started) / 60))} · updated ${ago(lastOk)}`;
+  $("info").textContent = `proxy ${addr} · up ${dur(Math.round((d.now - d.started) / 60))} · updated ${ago(lastOk)}`;
   const r = d.requests, total = r.ok + r.fail;
-  $("cards").innerHTML = [
-    card("Alive proxies", d.alive, `${d.by_scheme.http} http · ${d.by_scheme.socks5} socks5 · ${d.by_scheme.socks4} socks4`),
-    card("Egress IPs", d.egress_ips, `suspended ${d.suspended}`),
-    card("Median latency", d.latency_median != null ? d.latency_median.toFixed(1) + " s" : "—", "full HTTPS request"),
-    card("Pick", d.pick ? d.pick.top : "—", d.pick ? `best egress IPs of ${d.egress_ips} · drops ${d.drops}` : ""),
-    card("Reserve", d.reserve ? d.reserve.size : "—", d.reserve ? (d.reserve.low ? `<span class="lat-bad">fewer than ${d.reserve.below} alive</span> · ` : "") + `revived ${d.reserve.revived}` : ""),
-    card("Requests", `${r.ok}<span class="muted small"> / ${total}</span>`, `failed ${r.fail} · denied ${r.denied}`),
-    card("Failovers", d.dial.dead + d.dial.slow + d.first_byte.fail, `ClientHello retries ${d.first_byte.retry}`),
-    card("Now", `${d.active_connections}`, `connections · sticky sessions ${d.sticky_sessions}`),
-    card("TLS tampering", d.mitm ? d.mitm.banned : "—", d.mitm ? `banned for ${Math.round(d.mitm.ban_hours)} h · from pool ${d.mitm.in_pool}` : ""),
-    card("Traffic", bytes(d.bytes.down), `↑ ${bytes(d.bytes.up)}`),
-    ...(d.upstreams && d.upstreams.length ? [card("VPN upstreams", `${d.upstreams.filter(u => u.up).length}<span class="muted small"> / ${d.upstreams.length}</span>`,
-      d.upstreams.map(u => `<span class="${u.up ? "" : "lat-bad"}">${esc(u.name)} ${u.up ? "✓" : "✗"}</span> ${u.checks} checks · ${u.conns} conns`).join("<br>"))] : []),
-    card("List refresh", d.refreshing ? "running" : ago(d.last_refresh), `${d.candidates} candidates · every ${Math.round(d.refresh_every / 60)} min`),
-  ].join("");
+  const ups = d.upstreams || [], reserve = d.reserve;
+  $("cards").replaceChildren(
+    card("bolt", "Live proxies", d.alive, `${d.by_scheme.http} http · ${d.by_scheme.socks5} socks5 · ${d.by_scheme.socks4} socks4`),
+    card("server", "Exit IPs", d.egress_ips, `${d.suspended} suspended`),
+    card("clock", "Median latency", d.latency_median != null ? d.latency_median.toFixed(1) + " s" : "—", "Full HTTPS request"),
+    card("globe", "Pick", d.pick ? d.pick.top : "—", d.pick ? `Best of ${d.egress_ips} exits · ${d.drops} drops` : ""),
+    card("layers", "Reserve", reserve ? reserve.size : "—",
+      reserve?.low ? el("span", {className:"lat-bad"}, `Fewer than ${reserve.below} alive · `) : "",
+      reserve ? `${reserve.revived} revived` : ""),
+    card("swap", "Requests", total, `${r.ok} OK · ${r.fail} failed · ${r.denied} denied`),
+    card("refresh", "Failovers", d.dial.dead + d.dial.slow + d.first_byte.fail, `${d.first_byte.retry} ClientHello retries`),
+    card("plug", "Connections", d.active_connections, `${d.sticky_sessions} sticky sessions`),
+    card("shield", "TLS tampering", d.mitm ? d.mitm.banned : "—",
+      d.mitm ? `Banned for ${Math.round(d.mitm.ban_hours)} h · ${d.mitm.in_pool} from pool` : ""),
+    card("swap", "Traffic", bytes(d.bytes.down), "↑ " + bytes(d.bytes.up)),
+    card("shield", "VPN upstreams", ups.length ? ups.filter(u => u.up).length + " / " + ups.length : "None",
+      ...ups.map(u => el("div", {className:"vpn"}, el("span", {className:u.up ? "lat-ok" : "lat-bad"}, u.name, u.up ? " ✓ " : " ✗ "),
+        `${u.checks} checks · ${u.conns} conns`))),
+    card("refresh", "List refresh", d.refreshing ? "Running" : ago(d.last_refresh),
+      `${d.candidates} candidates · every ${Math.round(d.refresh_every / 60)} min`)
+  );
   renderRows();
-  const src = Object.entries(d.sources);
-  $("src").innerHTML = src.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.up ? '<span class="lat-ok">OK</span>' : '<span class="lat-bad">no response</span>'}</td><td class="num">${v.proxies}</td></tr>`).join("");
+  $("src").replaceChildren(...Object.entries(d.sources).map(([k,v]) => el("tr", {},
+    cell(k), cell(v.up ? "OK" : "No response", v.up ? "lat-ok" : "lat-bad"), cell(v.proxies, "num"))));
   $("src-note").textContent = `The pool is rechecked every ${Math.round(d.recheck_every / 60)} min; the last refresh took ${Math.round(d.refresh_duration)} s.` +
     (d.mitm ? ` The certificate is also checked against one of: ${d.mitm.check_hosts.join(", ")}` +
       (d.mitm.client_hosts ? ` and ${d.mitm.client_hosts} hosts frequently requested by clients (pool proxies only).` : ".") : "");
 }
 
 function renderRows() {
+  if (!data) return;
   const q = $("q").value.trim(), sc = $("scheme").value;
   let rows = data.proxies.filter(p => (!sc || p.scheme === sc) && (!q || p.proxy.includes(q) || p.egress.includes(q)));
   rows.sort((a, b) => (a[sortK] > b[sortK] ? 1 : a[sortK] < b[sortK] ? -1 : 0) * sortDir);
-  $("tbl-title").textContent = `Alive proxies (${rows.length})`;
+  $("tbl-title").textContent = `Live proxies (${rows.length})`;
   const shown = rows.slice(0, 300);
-  $("rows").innerHTML = shown.map(p => `<tr><td>${esc(p.proxy.replace(/^\w+:\/\//, ""))}<div class="sm small muted">${p.scheme} · egress ${esc(p.egress || "—")} · ${dur(p.age_min)} · requests ${p.uses} · reliability ${p.rel.toFixed(2)}</div></td>` +
-    `<td class="hm"><span class="tag">${p.scheme}</span></td><td class="hm">${esc(p.egress || "—")}</td>` +
-    `<td class="num ${latClass(p.score)}" title="first response ${p.ttfb.toFixed(2)} s, client excess ${p.cx >= 0 ? "+" : ""}${p.cx.toFixed(2)} s, reliability ${p.rel.toFixed(2)}">${p.score.toFixed(2)}${p.top ? " ★" : ""}</td>` +
-    `<td class="num hm ${latClass(p.latency)}">${p.latency.toFixed(2)} s</td><td class="num hm">${p.rel.toFixed(2)}</td><td class="num hm">${p.uses}</td><td class="num hm">${dur(p.age_min)}</td></tr>`).join("");
+  document.querySelectorAll("th[data-k]").forEach(th => {
+    if (th.dataset.k === sortK) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+  });
+  $("rows").replaceChildren(...shown.map(p => {
+    const info = `${p.scheme} · egress ${p.egress || "—"} · ${dur(p.age_min)} · requests ${p.uses} · reliability ${p.rel.toFixed(2)} · ${p.latency.toFixed(2)} s`;
+    const score = cell(p.score.toFixed(2) + (p.top ? " ★" : ""), "num " + latClass(p.score));
+    score.title = `first response ${p.ttfb.toFixed(2)} s, client excess ${p.cx >= 0 ? "+" : ""}${p.cx.toFixed(2)} s, reliability ${p.rel.toFixed(2)}`;
+    return el("tr", {},
+      el("td", {}, p.proxy.replace(/^\w+:\/\//, ""), el("div", {className:"sm small muted"}, info)),
+      cell(el("span", {className:"tag"}, p.scheme), "hm"), cell(p.egress || "—", "hm"), score,
+      cell(p.latency.toFixed(2) + " s", "num hm " + latClass(p.latency)),
+      cell(p.rel.toFixed(2), "num hm"), cell(p.uses, "num hm"), cell(dur(p.age_min), "num hm"));
+  }));
   $("more").textContent = rows.length > shown.length ? `showing the first ${shown.length} of ${rows.length}` : "";
 }
 
@@ -163,7 +326,7 @@ async function load() {
     render();
   } catch (e) {
     $("dot").className = "dot bad";
-    $("sub").textContent = "no response from the service · " + e;
+    $("info").textContent = "no response from the service · " + e;
   }
 }
 
@@ -174,10 +337,11 @@ $("test-btn").onclick = async () => {
     const r = await (await fetch("test", {method: "POST"})).json();
     if (r.ok) {
       out.className = "small";
-      out.innerHTML = `<span class="lat-ok">OK</span> in ${r.seconds} s · egress IP <b>${esc(r.egress)}</b> · via ${esc(r.proxy)}` + (r.attempts > 1 ? ` · attempts ${r.attempts}` : "");
+      out.replaceChildren(el("strong", {className:"lat-ok"}, "OK"), ` in ${r.seconds} s · egress IP `,
+        el("b", {}, r.egress), " · via " + r.proxy, r.attempts > 1 ? " · attempts " + r.attempts : "");
     } else {
       out.className = "small";
-      out.innerHTML = `<span class="lat-bad">failed</span> after ${r.seconds} s · attempts ${r.attempts} · ${esc(r.error)}`;
+      out.replaceChildren(el("strong", {className:"lat-bad"}, "Failed"), ` after ${r.seconds} s · attempts ${r.attempts} · ${r.error}`);
     }
   } catch (e) { out.textContent = "error: " + e; }
   b.disabled = false;
@@ -185,10 +349,13 @@ $("test-btn").onclick = async () => {
 };
 $("q").oninput = renderRows;
 $("scheme").onchange = renderRows;
-document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => {
-  const k = th.dataset.k;
-  if (sortK === k) sortDir = -sortDir; else { sortK = k; sortDir = 1; }
-  if (data) renderRows();
+document.querySelectorAll("th[data-k]").forEach(th => {
+  th.replaceChildren(el("button", {className:"plain", textContent:th.textContent}));
+  th.onclick = () => {
+    const k = th.dataset.k;
+    if (sortK === k) sortDir = -sortDir; else { sortK = k; sortDir = 1; }
+    renderRows();
+  };
 });
 load();
 setInterval(load, 5000);
