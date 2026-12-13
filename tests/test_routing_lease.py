@@ -79,7 +79,7 @@ def ups(monkeypatch):
 
 def lease(target=None, name="s", state_="active", **kwargs):
     kwargs.setdefault("egress", target.egress if target else "")  # as leases records it when taking an exit
-    x = state.leases[name] = Lease(name=name, probe_url="https://target.example/ping", target=target, state=state_,
+    x = state.leases[name] = Lease(name=name, probe_url=["https://target.example/ping"], target=target, state=state_,
                                    expires=time.time() + 600, **kwargs)
     if x.port is not None:
         state.port_leases[x.port] = name

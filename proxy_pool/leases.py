@@ -1,6 +1,6 @@
-"""Leases: managed sticky sessions. A client may name its target (probe_url, otherwise CHECK_URL stands in); the pool picks
-an exit that reaches it and keeps that exit until it is lost, until the client reports it slow, or until a new target
-of the client is out of its reach. Exits change rarely on purpose: the target may tie an account to the IP address it
+"""Leases: managed sticky sessions. A client may name its targets (probe_url, otherwise CHECK_URL stands in); the pool picks
+an exit that reaches all of them and keeps that exit until it is lost, until the client reports it slow, or until a new
+target of the client is out of its reach. Exits change rarely on purpose: the target may tie an account to the IP address it
 sees."""
 
 import asyncio
@@ -23,6 +23,7 @@ from .util import ip_literal, log
 
 DAY = 86400
 TTL_MIN = 60
+MAX_PROBE_URLS = 5
 LIMIT_REACHED = "max_switches_per_day reached"
 NO_EXIT = "no exit passed the probe"
 NO_BUDGET = "probe budget exhausted"
@@ -38,7 +39,7 @@ class SessionLimit(ValueError):
 @dataclass(eq=False)
 class Lease:
     name: str
-    probe_url: str = ""  # empty: CHECK_URL is probed
+    probe_url: list = field(default_factory=list)  # URLs an exit must reach, all of them; empty: CHECK_URL is probed
     prefer_egress: str = ""
     upstreams: list = field(default_factory=list)  # upstreams allowed as exits, by name or host:port
     prefer_upstream_margin: float = 0.0  # an upstream wins if its probe is at most this much slower than the best proxy
@@ -65,7 +66,7 @@ class Lease:
     exit_id: str | None = None  # the last exit, kept while there is none: the egress IP, or the target if unknown
     chosen_at: float = 0.0
     selected_at: float = 0.0  # last selection, successful or not
-    selected_url: str = ""  # probe_url of the last completed selection; rechecks go by it
+    selected_url: list = field(default_factory=list)  # probe_url of the last completed selection; rechecks go by it
     urgent: bool = False  # to be rechecked out of schedule
     kicked_at: float = 0.0  # when route() last asked for that
     retry: tuple | None = None  # (why, label of the lost target): a switch deferred by the selection rate limit
@@ -85,6 +86,18 @@ def _number(params, key, default, low, high, kind=int):
     return kind(value)
 
 
+def parse_probe_urls(value):
+    """A probe_url of a client (a URL, a list of URLs or an empty one of either) as a list without duplicates."""
+    urls = [value] if isinstance(value, str) and value else [] if value == "" else value
+    if not isinstance(urls, list) or not all(isinstance(x, str) for x in urls):
+        raise ValueError("probe_url must be a URL or a list of URLs")
+    if len(urls) > MAX_PROBE_URLS:
+        raise ValueError(f"probe_url may list at most {MAX_PROBE_URLS} URLs")
+    for url in urls:
+        probe_mod.validate_probe_url(url)
+    return list(dict.fromkeys(urls))
+
+
 def parse_params(params):
     """The lease parameters of a client request with defaults filled in; ValueError with a message for the client."""
     if not isinstance(params, dict):
@@ -94,11 +107,7 @@ def parse_params(params):
     unknown = sorted(str(k) for k in params if k not in known)
     if unknown:
         raise ValueError(f"unknown parameters: {', '.join(unknown)}")
-    probe_url = params.get("probe_url", "")
-    if not isinstance(probe_url, str):
-        raise ValueError("probe_url must be a string")
-    if probe_url:
-        probe_mod.validate_probe_url(probe_url)
+    probe_url = parse_probe_urls(params.get("probe_url", ""))
     prefer_egress = params.get("prefer_egress")
     if prefer_egress is None:
         prefer_egress = ""
@@ -254,31 +263,51 @@ def _candidates(lease, avoid):
     return proxies[:LEASE_CANDIDATES] + ups
 
 
-def _budget_free_at():
-    """When LEASE_MAX_PROBES_PER_MINUTE allows the next probe; 0 if it does now."""
+def _cost(urls):
+    """Probes one check of a target takes: one per URL, one of CHECK_URL without any."""
+    return len(urls) or 1
+
+
+def _budget_free_at(urls=()):
+    """When LEASE_MAX_PROBES_PER_MINUTE allows a check of a target at these urls; 0 if it does now."""
     now = time.time()
     while probe_times and not 0 <= now - probe_times[0] < 60:
         probe_times.popleft()
-    if LEASE_MAX_PROBES_PER_MINUTE <= 0 or len(probe_times) < LEASE_MAX_PROBES_PER_MINUTE:
+    # A cap below the number of URLs lets such a check through once the window is empty
+    over = len(probe_times) + min(_cost(urls), LEASE_MAX_PROBES_PER_MINUTE) - LEASE_MAX_PROBES_PER_MINUTE
+    if LEASE_MAX_PROBES_PER_MINUTE <= 0 or over <= 0:
         return 0
-    return probe_times[0] + 60
+    return probe_times[over - 1] + 60
 
 
-def _grant(wanted):
-    """How many of `wanted` probes the cap for all leases allows now; the caller must make them. A sliding window."""
+def _grant(wanted, urls):
+    """How many of `wanted` targets the cap for all leases allows to check now, each at all the urls; the caller must
+    probe them. A sliding window."""
     _budget_free_at()  # drops the probes older than a minute
+    each = _cost(urls)
     granted = wanted
     if LEASE_MAX_PROBES_PER_MINUTE > 0:
-        granted = max(0, min(wanted, LEASE_MAX_PROBES_PER_MINUTE - len(probe_times)))
-        probe_times.extend([time.time()] * granted)
-    stats["lease_probes"] += granted
-    stats["lease_probes_skipped"] += wanted - granted
+        granted = max(0, min(wanted, (LEASE_MAX_PROBES_PER_MINUTE - len(probe_times)) // each))
+        if not probe_times:  # or a cap below the number of URLs would never let such a lease be probed
+            granted = max(granted, min(wanted, 1))
+        probe_times.extend([time.time()] * (granted * each))
+    stats["lease_probes"] += granted * each
+    stats["lease_probes_skipped"] += (wanted - granted) * each
     return granted
 
 
-async def _probe(target, url):
-    """The probe result, or None if the probe raised or did not answer in time. An empty url stands for CHECK_URL."""
-    task = asyncio.create_task(probe_mod.probe(target, url or CHECK_URL, LEASE_PROBE_TIMEOUT))
+async def _probe(target, urls):
+    """Probes all the urls through the target in parallel, CHECK_URL if there are none. The slowest result if every one
+    passed, else None."""
+    results = await asyncio.gather(*(_probe_url(target, url) for url in urls or [CHECK_URL]))
+    if not all(r is not None and r.ok for r in results):
+        return None
+    return max(results, key=lambda r: r.latency)
+
+
+async def _probe_url(target, url):
+    """The probe result, or None if the probe raised or did not answer in time."""
+    task = asyncio.create_task(probe_mod.probe(target, url, LEASE_PROBE_TIMEOUT))
     background.add(task)
     task.add_done_callback(_probe_done)
     # Stop waiting, but never cancel: after its own timeout the probe may still be confirming a certificate
@@ -338,14 +367,14 @@ async def _select(lease, avoid=lambda target: False):
     if targets:
         targets.sort(key=lambda t: (_exit_id(t) != lease.exit_id,
                                     bool(lease.prefer_egress) and _exit_id(t) != lease.prefer_egress))
-        targets = targets[:_grant(len(targets))]
+        targets = targets[:_grant(len(targets), lease.probe_url)]
         if not targets:
             return None, NO_BUDGET
         lease.selected_at = time.time()
     seen = [(t.egress, getattr(t, "egress_flip", 0.0)) for t in targets]
     results = await asyncio.gather(*(_probe(t, lease.probe_url) for t in targets))
     # A target may have gone or moved while being probed (the probe bans a proxy that substitutes certificates)
-    ok = [(t, r) for t, r, was in zip(targets, results, seen) if r is not None and r.ok and _still_there(t, *was)]
+    ok = [(t, r) for t, r, was in zip(targets, results, seen) if r is not None and _still_there(t, *was)]
     # Keeping the address an account already knows matters more than speed: the previous exit wins if it passed,
     # then the preferred egress
     for wanted in (lease.exit_id, lease.prefer_egress):
@@ -390,12 +419,12 @@ def _assign(lease, chosen, reason="", state="unavailable"):
 async def _reselect(lease):
     """The selection a put asks for. A working exit is kept if it reaches the new target."""
     if lease.state == "active" and _loss(lease) is None:
-        if not _grant(1):
+        if not _grant(1, lease.probe_url):
             lease.reason = NO_BUDGET
             return
         lease.selected_at = time.time()
         result = await _probe(lease.target, lease.probe_url)
-        if _loss(lease) is None and result is not None and result.ok:
+        if _loss(lease) is None and result is not None:
             lease.latency, lease.colo, lease.fails = result.latency, result.colo, 0
             lease.selected_url, lease.reason = lease.probe_url, ""
             return
@@ -596,8 +625,8 @@ async def _verify(lease):
         if time.time() < lease.probe_after:
             lease.verify_at = lease.probe_after
             return
-        if not _grant(1):
-            lease.verify_at = max(lease.verify_at, _budget_free_at())
+        if not _grant(1, lease.selected_url):
+            lease.verify_at = max(lease.verify_at, _budget_free_at(lease.selected_url))
             return
         target = lease.target
         seen = (target.egress, getattr(target, "egress_flip", 0.0))
@@ -608,7 +637,7 @@ async def _verify(lease):
         if why is None:
             return
         if not why:
-            if result is not None and result.ok:
+            if result is not None:
                 if not _still_there(target, *seen):
                     return
                 lease.state, lease.latency, lease.colo = "active", result.latency, result.colo
@@ -642,13 +671,13 @@ async def _recheck(lease):
             return
         why = _loss(lease)
         if why is None:
-            if not _grant(1):
+            if not _grant(1, lease.selected_url):
                 return  # skipped, not failed
             # A new probe_url no exit has passed yet must not cost the lease its exit: check by the one it was chosen by
             result = await _probe(lease.target, lease.selected_url)
             why = _loss(lease)  # the pool may have changed during the probe
             if why is None:
-                if result is not None and result.ok:
+                if result is not None:
                     lease.latency, lease.colo, lease.fails = result.latency, result.colo, 0
                 else:
                     lease.fails += 1
@@ -667,7 +696,7 @@ def _retry_at(lease):
         return None
     if stats["restoring"]:
         return time.time() + VERIFY_POLL  # not before the restored pool is checked
-    return max(lease.selected_at + LEASE_MIN_SELECT_INTERVAL, _budget_free_at())
+    return max(lease.selected_at + LEASE_MIN_SELECT_INTERVAL, _budget_free_at(lease.probe_url))
 
 
 async def recheck_leases(due_only=False):

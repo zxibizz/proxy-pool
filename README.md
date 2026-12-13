@@ -195,6 +195,13 @@ curl -X PUT "$api/sessions/job2" -H "$auth" -H 'Content-Type: application/json' 
   -d '{"ttl": 7200, "on_loss": "switch"}'
 ```
 
+An exit may have to reach several targets, for example two mirrors of one site: give `probe_url` as a list.
+
+```sh
+curl -X PUT "$api/sessions/job3" -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"probe_url": ["https://example.com/", "https://mirror.example.org/"]}'
+```
+
 Here is a body with a target and the other defaults written out:
 
 ```json
@@ -213,7 +220,7 @@ Here is a body with a target and the other defaults written out:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `probe_url` | empty | Optional. The target that an exit must reach; empty: the exit is probed against `CHECK_URL`, see [Probes](#probes) |
+| `probe_url` | empty | Optional. A URL or a list of up to 5; an exit must reach every one of them. Empty (`""` or `[]`): the exit is probed against `CHECK_URL`, see [Probes](#probes) |
 | `prefer_egress` | empty | Exit IP to take if it passes the probe, for example the one used before a restart |
 | `upstreams` | `[]` | [Upstreams](#upstreams-vpn), by name or `host:port` from `UPSTREAMS`, that may themselves be the exit. Proxies are always candidates |
 | `prefer_upstream_margin` | `0.0` | An upstream beats the fastest proxy if its probe is at most this many seconds slower (0 to 60) |
@@ -253,7 +260,7 @@ The reply describes the lease:
 | `via` | `proxy` or `upstream`, `null` without an exit |
 | `upstream` | Name of the upstream that is the exit, otherwise `null` |
 | `colo` | Cloudflare data center from the probe's `cf-ray` header, `null` if there is none |
-| `latency` | Seconds of the last successful probe |
+| `latency` | Seconds of the last successful probe; with several URLs, of the slowest one |
 | `generation` | Grows by one every time the exit changes |
 | `since` | Unix time the current exit was first taken |
 | `switches_today` | Changes of exit in the last 24 hours |
@@ -301,16 +308,18 @@ Exits change rarely on purpose. Exits are told apart by IP address: another prox
 - **Loss.** The exit is probed every `LEASE_REPROBE_SECONDS`, and sooner after a failed request. It is lost after `LEASE_LOSS_FAILS` failed probes in a row, or when the proxy leaves the pool and its reserve, changes its exit IP or is banned, or the upstream goes down. A faster candidate is no reason to switch.
 - **`on_loss`.** A lost lease refuses traffic. With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
 - **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so.
-- **New `probe_url`.** The current exit is kept if it reaches the new target. If nothing reaches it, the old exit stays and `reason` says so.
+- **New `probe_url`.** The current exit is kept if it reaches every URL of the new value. If no exit does, the old one stays and `reason` says so.
 - **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
 
 Leases live in memory and do not survive a restart, unless [`STATE_FILE`](#persistence) is set.
 
 ### Probes
 
-A probe is an anonymous `GET` of `probe_url` (of `CHECK_URL` if it is empty, which then has to meet the rules for `probe_url` below) through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
+A probe is an anonymous `GET` of a URL of `probe_url` (of `CHECK_URL` if there is none, which then has to meet the rules below) through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
 
-`probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
+With several URLs, a candidate is probed at all of them in parallel and passes only if every one does; a failure of any counts as a failed probe of the exit. The latency of a candidate, which selection and `prefer_upstream_margin` compare, is that of the slowest URL. Each URL takes one probe of the budget, and a candidate is probed at all of them or not at all. A cap lower than the number of URLs of a lease lets one such candidate through once no probe was made in the last 60 seconds.
+
+Each URL of `probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
 
 ## Persistence
 

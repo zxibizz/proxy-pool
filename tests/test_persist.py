@@ -15,6 +15,9 @@ from proxy_pool import leases, persist, pool, state
 from tests.test_leases import URL, clock, make_upstream, old_proxy, probe, put, recheck, slow  # noqa: F401
 
 
+SECOND = "https://mirror.example/ping"
+
+
 @pytest.fixture
 def path(tmp_path):
     return str(tmp_path / "state.json")
@@ -67,12 +70,40 @@ def test_round_trip(path, probe, old_proxy):  # noqa: F811
     assert state.stats["restoring"] == 1
 
 
+def test_a_restored_exit_must_reach_every_url(path, probe, old_proxy):  # noqa: F811
+    p = old_proxy()
+    put(probe_url=[URL, SECOND])
+    restart(path)
+    assert lease().probe_url == lease().selected_url == [URL, SECOND]
+    checked(p)
+    probe.answers[state.pool[p.key], SECOND] = None
+    probe.urls.clear()
+    recheck()
+    assert (lease().state, lease().fails) == ("verifying", 1)
+    assert [u for _, u in probe.urls] == [URL, SECOND]
+
+
+@pytest.mark.parametrize("stored, urls", [(URL, [URL]), ("", [])])
+def test_a_file_with_a_single_probe_url_loads(path, probe, old_proxy, stored, urls):  # noqa: F811
+    old_proxy()
+    put()
+    persist.save(path)
+    with open(path) as f:
+        data = json.load(f)
+    data["leases"][0].update(probe_url=stored, selected_url=stored)
+    with open(path, "w") as f:
+        json.dump(data, f)
+    state.leases.clear()
+    assert persist.load(path)
+    assert lease().probe_url == lease().selected_url == urls
+
+
 def test_round_trip_without_probe_url(path, probe, old_proxy, monkeypatch):  # noqa: F811
     monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
     p = old_proxy()
     asyncio.run(leases.put("s", {}))
     restart(path)
-    assert (lease().probe_url, lease().selected_url, lease().state) == ("", "", "verifying")
+    assert (lease().probe_url, lease().selected_url, lease().state) == ([], [], "verifying")
     probe.urls.clear()
     checked(p)
     recheck()
@@ -170,6 +201,8 @@ def _damaged(data, change):
         data["proxies"][0]["port"] = "80"
     elif change == "probe_url":
         data["leases"][0]["probe_url"] = "http://target.example/"
+    elif change == "selected_url":
+        data["leases"][0]["selected_url"] = ["http://target.example/"]
     elif change == "state":
         data["leases"][0]["state"] = "deleted"
     elif change == "not an object":
@@ -188,7 +221,7 @@ def _damaged(data, change):
 
 
 @pytest.mark.parametrize("change", ["junk", "nan", "version", "extra top", "extra lease field", "missing proxy field",
-                                    "port", "probe_url", "state", "not an object", "twice",
+                                    "port", "probe_url", "selected_url", "state", "not an object", "twice",
                                     "half a port", "lease port type", "wants_port type", "port not asked for"])
 def test_damaged_file_starts_empty(path, probe, old_proxy, capsys, change):  # noqa: F811
     old_proxy()

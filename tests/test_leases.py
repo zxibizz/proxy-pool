@@ -296,7 +296,7 @@ def test_recheck_keeps_the_exit_while_a_new_probe_url_is_out_of_reach(probe, clo
     lease = state.leases["s"]
     assert (lease.state, lease.target, lease.generation, lease.fails) == ("active", a, 1, 0)
     probe.answers = {(a, OTHER): 1.0}
-    assert put(probe_url=OTHER, on_loss="switch")["reason"] == "" and lease.selected_url == OTHER
+    assert put(probe_url=OTHER, on_loss="switch")["reason"] == "" and lease.selected_url == [OTHER]
 
 
 def test_put_new_probe_url_on_an_exit_lost_during_the_selection(probe, clock, old_proxy):
@@ -834,7 +834,7 @@ def test_bad_names(probe, name):
 
 def test_default_params(probe):
     assert leases.parse_params({"probe_url": URL}) == {
-        "probe_url": URL, "prefer_egress": "", "upstreams": [], "prefer_upstream_margin": 0.0,
+        "probe_url": [URL], "prefer_egress": "", "upstreams": [], "prefer_upstream_margin": 0.0,
         "min_switch_seconds": 1800, "max_switches_per_day": 4, "on_loss": "refuse", "ttl": 3600,
         "wants_port": False,
     }
@@ -857,7 +857,7 @@ def test_without_probe_url_the_exit_is_probed_against_check_url(probe, clock, ol
     monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
     a = old_proxy()
     view = asyncio.run(leases.put("s", params))
-    assert view["state"] == "active" and state.leases["s"].probe_url == ""
+    assert view["state"] == "active" and state.leases["s"].probe_url == []
     assert probe.urls == [(a, "https://check.example/trace")]
     monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/other")  # read when probing, not kept in the lease
     recheck()
@@ -872,7 +872,7 @@ def test_probe_url_can_be_set_and_dropped(probe, clock, old_proxy, monkeypatch):
         clock.now += 60
         probe.urls.clear()
         view = asyncio.run(leases.put("s", {"probe_url": url}))
-        assert state.leases["s"].probe_url == url and view["generation"] == 1
+        assert state.leases["s"].probe_url == ([url] if url else []) and view["generation"] == 1
         assert probe.urls == [(a, probed)]
 
 
@@ -954,7 +954,7 @@ def test_probe_budget_exhausted_keeps_the_exit_on_put_and_slow(probe, clock, old
     state.probe_times.append(clock.now)
     view = put(probe_url=URL + "2", min_switch_seconds=0)
     assert (view["state"], view["reason"], target()) == ("active", "probe budget exhausted", proxy)
-    assert state.leases["s"].selected_url == URL
+    assert state.leases["s"].selected_url == [URL]
     assert slow()["reason"] == "not switched: probe budget exhausted"
     assert target() is proxy and len(probe.calls) == 2
 
@@ -1082,3 +1082,145 @@ def test_port_must_be_a_boolean(probe, value):
     with pytest.raises(ValueError, match="port must be true or false"):
         put("a", port=value)
     assert not state.leases
+
+
+# --- several probe URLs: an exit must reach every one of them -------------------------------------
+
+SECOND = "https://mirror.example/ping"
+THIRD = "https://third.example/ping"
+
+
+@pytest.mark.parametrize("value, urls", [
+    (URL, [URL]), ([URL], [URL]), ([SECOND, URL, SECOND], [SECOND, URL]), ("", []), ([], []),
+    ([URL, SECOND, THIRD, URL + "4", URL + "5"], [URL, SECOND, THIRD, URL + "4", URL + "5"]),
+])
+def test_probe_url_is_kept_as_a_list(probe, value, urls):
+    assert leases.parse_params({"probe_url": value})["probe_url"] == urls
+
+
+@pytest.mark.parametrize("value, message", [
+    ([URL] * 6, "at most 5"), ([URL, 5], "URL or a list"), ([URL, None], "URL or a list"), ([[URL]], "URL or a list"),
+    ({URL: 1}, "URL or a list"), (None, "URL or a list"), (0, "URL or a list"), (False, "URL or a list"),
+    ([""], "https"), ([URL, "http://target.example/"], "https"),
+])
+def test_bad_probe_url_lists(probe, value, message):
+    with pytest.raises(ValueError, match=message):
+        leases.parse_params({"probe_url": value})
+
+
+def test_a_candidate_must_reach_every_url(probe, clock, old_proxy):
+    partial, full = old_proxy(score=0.1), old_proxy(score=5.0)
+    probe.answers = {(partial, URL): 0.1, (partial, SECOND): None, full: 2.0}
+    assert put(probe_url=[URL, SECOND])["state"] == "active" and target() is full
+    assert sorted(u for t, u in probe.urls if t is partial) == sorted([URL, SECOND])
+
+
+def test_the_slowest_url_is_the_latency_of_a_candidate(probe, clock, old_proxy):
+    uneven, even = old_proxy(), old_proxy()
+    probe.answers = {(uneven, URL): 0.1, (uneven, SECOND): 3.0, even: 1.0}
+    view = put(probe_url=[URL, SECOND])
+    assert target() is even and view["latency"] == 1.0
+    del state.pool[even.key]
+    state.leases.clear()
+    assert put(probe_url=[URL, SECOND])["latency"] == 3.0
+
+
+@pytest.mark.parametrize("margin, via", [(0.5, "proxy"), (2.0, "upstream")])
+def test_upstream_margin_compares_the_slowest_urls(probe, clock, old_proxy, make_upstream, margin, via):
+    proxy, up = old_proxy(), make_upstream()
+    probe.answers = {proxy: 1.0, (up, URL): 0.1, (up, SECOND): 2.5}
+    assert put(probe_url=[URL, SECOND], upstreams=[up.name], prefer_upstream_margin=margin)["via"] == via
+
+
+def test_urls_of_a_candidate_are_probed_in_parallel(probe, clock, old_proxy):
+    old_proxy()
+
+    async def run():
+        probe.gate = asyncio.Event()
+        task = asyncio.create_task(leases.put("s", {"probe_url": [URL, SECOND]}))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert [u for _, u in probe.urls] == [URL, SECOND]
+        probe.gate.set()
+        return await task
+
+    assert asyncio.run(run())["state"] == "active"
+
+
+def test_recheck_loses_the_exit_when_one_url_fails(probe, clock, old_proxy):
+    a, b = old_proxy(score=0.1), old_proxy(score=5.0)
+    put(probe_url=[URL, SECOND], on_loss="switch")
+    assert target() is a
+    probe.answers[a, SECOND] = None
+    lease = state.leases["s"]
+    clock.now += leases.LEASE_MIN_SELECT_INTERVAL
+    for fails in range(1, leases.LEASE_LOSS_FAILS):
+        recheck()
+        assert (lease.target, lease.fails) == (a, fails)
+    recheck()
+    assert (lease.state, lease.target) == ("active", b)
+
+
+@pytest.mark.parametrize("reaches, kept", [(True, True), (False, False)])
+def test_a_new_list_keeps_an_exit_that_passes_all_of_it(probe, clock, old_proxy, reaches, kept):
+    a = old_proxy(score=0.1)
+    put()
+    b = old_proxy(score=5.0)
+    if not reaches:
+        probe.answers[a, SECOND] = None
+    clock.now += 60
+    probe.urls.clear()
+    view = put(probe_url=[URL, SECOND])
+    assert target() is (a if kept else b) and view["generation"] == (1 if kept else 2)
+    assert state.leases["s"].selected_url == [URL, SECOND]
+    if kept:
+        assert probe.urls == [(a, URL), (a, SECOND)]
+
+
+def test_an_unchanged_list_is_not_probed_again(probe, clock, old_proxy):
+    old_proxy()
+    put(probe_url=[URL, SECOND])
+    clock.now += 60
+    probe.calls.clear()
+    put(probe_url=[URL, SECOND, URL])  # the duplicate is dropped
+    assert not probe.calls
+
+
+def test_probe_budget_counts_every_url(probe, clock, old_proxy, budget):
+    first, _ = old_proxy(score=0.1), old_proxy(score=5.0)
+    budget(3)
+    put(probe_url=[URL, SECOND])
+    assert target() is first and [t for t, _ in probe.urls] == [first, first]  # no half-checked candidate
+    assert (state.stats["lease_probes"], state.stats["lease_probes_skipped"]) == (2, 2)
+    recheck()  # one probe is free, a check needs two: skipped, not failed
+    assert (len(probe.calls), state.leases["s"].fails) == (2, 0)
+    assert leases._budget_free_at([URL, SECOND]) == clock.now + 60 and leases._budget_free_at([URL]) == 0
+
+
+def test_a_deferred_switch_waits_for_budget_for_every_url(probe, clock, old_proxy, budget):
+    proxy, spare = old_proxy(score=0.1), old_proxy(score=5.0)
+    probe.answers[spare] = 2.0
+    budget(4)
+    put(probe_url=[URL, SECOND], on_loss="switch")
+    lease = state.leases["s"]
+    clock.now += leases.LEASE_MIN_SELECT_INTERVAL
+    state.probe_times.clear()
+    state.probe_times.extend([clock.now - 20, clock.now - 10, clock.now - 5])
+    del state.pool[proxy.key]
+    recheck()
+    assert lease.retry and leases._retry_at(lease) == clock.now + 40  # one slot is free, the check needs two
+    clock.now += 40
+    asyncio.run(leases.recheck_leases(due_only=True))
+    assert (lease.state, lease.target) == ("active", spare)
+
+
+def test_a_cap_below_the_number_of_urls_still_lets_a_lease_be_probed(probe, clock, old_proxy, budget):
+    old_proxy()
+    old_proxy()
+    budget(1)
+    assert put(probe_url=[URL, SECOND])["state"] == "active" and len(probe.calls) == 2
+    recheck()
+    assert len(probe.calls) == 2 and leases._budget_free_at([URL, SECOND]) == clock.now + 60
+    clock.now += 60
+    recheck()
+    assert len(probe.calls) == 4

@@ -196,9 +196,7 @@ def _lease(record, proxies):
     lease.generation = _count(record["generation"], "lease generation")
     for key in ("since", "chosen_at", "selected_at", "expires"):
         setattr(lease, key, _real(record[key], f"lease {key}"))
-    lease.selected_url = _text(record["selected_url"], "lease selected_url")
-    if lease.selected_url:
-        leases_mod.probe_mod.validate_probe_url(lease.selected_url)
+    lease.selected_url = leases_mod.parse_probe_urls(record["selected_url"])  # a single URL in older files
     lease.switches = [_real(t, "lease switches") for t in _list(record["switches"], "lease switches")]
     lease.latency = _real(record["latency"], "lease latency", optional=True)
     lease.colo = _text(record["colo"], "lease colo", optional=True)
