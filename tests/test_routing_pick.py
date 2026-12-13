@@ -1,13 +1,10 @@
 import asyncio
-import time
 
 import pytest
 from conftest import FakeWriter
 
 from proxy_pool import routing, state
 from proxy_pool.errors import Dead
-
-PIN = "198.51.100.200"
 
 
 @pytest.fixture
@@ -153,51 +150,3 @@ def test_connect_fails_over_from_a_dead_proxy_and_penalizes_it(make_proxy, offer
     assert bad.fails == 1
     assert bad.rel < 1
     assert state.sticky["alice"][0] == good.key
-
-
-def test_pinned_session_uses_only_the_pinned_egress(make_proxy):
-    make_proxy(score=0.1)
-    make_proxy(egress=PIN, score=0.9)
-    best = make_proxy(egress=PIN, score=0.5)
-
-    assert routing.pick(set(), f"alice#egress={PIN}") is best
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"egress": "198.51.100.201"},
-    {"egress": PIN, "ok": False},
-    {"egress": PIN, "egress_flip": time.time() - 3600},
-], ids=["other-egress", "dead", "egress-changed-within-a-day"])
-def test_pinned_session_is_refused_without_a_qualifying_proxy(make_proxy, dialed, kwargs):
-    calls, _ = dialed
-    make_proxy(**kwargs)
-    session = f"alice#egress={PIN}"
-
-    assert routing.pick(set(), session) is None
-    with pytest.raises(ConnectionError):
-        connect(session)
-    assert calls == []
-    assert state.stats["dial_ok"] == 0
-
-
-def test_pinned_proxy_qualifies_again_a_day_after_the_egress_change(make_proxy):
-    p = make_proxy(egress=PIN, egress_flip=time.time() - 86400 - 60)
-
-    assert routing.pick(set(), f"alice#egress={PIN}") is p
-
-
-@pytest.mark.parametrize("change", [
-    {"egress": "198.51.100.201"},
-    {"egress_flip": time.time()},
-], ids=["egress-moved", "egress-flipped"])
-def test_pinned_sticky_proxy_is_dropped_when_its_egress_changes(make_proxy, change):
-    session = f"alice#egress={PIN}"
-    remembered = make_proxy(egress=PIN, score=0.1)
-    spare = make_proxy(egress=PIN, score=0.5)
-    state.sticky[session] = (remembered.key, time.monotonic())
-    assert routing.pick(set(), session) is remembered
-
-    for name, value in change.items():
-        setattr(remembered, name, value)
-
-    assert routing.pick(set(), session) is spare

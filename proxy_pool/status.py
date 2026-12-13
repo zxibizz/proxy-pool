@@ -69,7 +69,7 @@ def metrics_text():
     for u in UPSTREAMS:
         for r in ("ok", "fail"):
             g("proxy_pool_upstream_checks_total", u.counts[f"check_{r}"], f'{{upstream="{u.name}",result="{r}"}}', "counter")
-    for r in ("ok", "fail", "no_pool", "denied", "auth_required"):
+    for r in ("ok", "fail", "no_pool", "denied"):
         g("proxy_pool_requests_total", stats[f"requests_{r}"], f'{{result="{r}"}}', "counter")
     for r in ("ok", "dead", "slow", "refused", "upstream"):
         g("proxy_pool_dial_attempts_total", stats[f"dial_{r}"], f'{{result="{r}"}}', "counter")

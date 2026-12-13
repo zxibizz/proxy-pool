@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from conftest import FakeWriter
 
-from proxy_pool import checker, routing
+from proxy_pool import checker
 
 
 @pytest.fixture
@@ -55,13 +55,12 @@ def test_same_egress_is_not_a_flip(make_proxy, reply):
     assert p.egress_flip == 0
 
 
-def test_changed_egress_marks_a_flip_and_disqualifies_pinning(make_proxy, reply):
+def test_changed_egress_marks_a_flip(make_proxy, reply):
     p = make_proxy(egress="198.51.100.1")
 
     assert reply(p, trace("198.51.100.2")) is True
     assert p.egress == "198.51.100.2"
     assert p.egress_flip > 0
-    assert routing.pick(set(), "alice#egress=198.51.100.2") is None
 
 
 def test_bad_reply_fails_the_check(make_proxy, reply):

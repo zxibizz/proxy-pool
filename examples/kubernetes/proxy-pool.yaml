@@ -33,8 +33,6 @@ spec:
               containerPort: 8080
             - name: metrics
               containerPort: 9100
-            # - name: auth
-            #   containerPort: 8082
             # - name: api
             #   containerPort: 8081
           env:
@@ -43,9 +41,6 @@ spec:
             # Send all outgoing traffic through SOCKS5 upstreams (no authentication), e.g. VPN exits:
             # - name: UPSTREAMS
             #   value: "vpn-a:1080,vpn-b:1080"
-            # Port that answers 407 so browsers send the session login; uncomment with every "auth" block.
-            # - name: AUTH_PORT
-            #   value: "8082"
             # Lease API, see "Session leases" in the README. Create the token first:
             #   kubectl create secret generic proxy-pool-api --from-literal=token="$(openssl rand -hex 32)"
             # then uncomment these two variables and every "api" block below and above.
@@ -108,9 +103,6 @@ spec:
     - name: metrics
       port: 9100
       targetPort: metrics
-    # - name: auth
-    #   port: 8082
-    #   targetPort: auth
     # - name: api  # inside the cluster only: plain HTTP, never expose it further
     #   port: 8081
     #   targetPort: api

@@ -1,4 +1,4 @@
-"""Routing of leased sessions: the exit of the lease and nothing else; an explicit egress= pin wins over the lease."""
+"""Routing of leased sessions: the exit of the lease and nothing else."""
 
 import asyncio
 import base64
@@ -124,11 +124,10 @@ def test_an_expired_lease_is_no_lease(dialer, make_proxy):
     assert connect("s")[2] is best
 
 
-@pytest.mark.parametrize("session", [None, "#egress=198.51.100.1"], ids=["no-session", "no-name"])
-def test_a_key_without_a_name_has_no_lease(dialer, make_proxy, session):
+def test_no_session_has_no_lease(dialer, make_proxy):
     p = make_proxy(egress="198.51.100.1")
 
-    assert connect(session)[2] is p
+    assert connect(None)[2] is p
     assert state.stats["lease_requests"] == 0
 
 
@@ -219,57 +218,17 @@ def test_a_lease_without_an_exit_refuses(dialer, kicks, make_proxy):
     assert state.stats["lease_refused"] == 1 and state.stats["lease_requests"] == 0
 
 
-def test_a_pin_that_matches_the_lease_proxy_keeps_the_lease(dialer, make_proxy):
-    make_proxy(score=0.1, egress="198.51.100.9")
-    mine = make_proxy(score=0.9, egress="198.51.100.9")
-    lease(mine)
-
-    assert connect("s#egress=198.51.100.9")[2] is mine
-    assert state.sticky == {} and state.stats["lease_requests"] == 1
-
-
-@pytest.mark.parametrize("state_", ["active", "lost"])
-def test_a_pin_wins_over_a_lease_that_exits_elsewhere(dialer, make_proxy, state_):
-    pinned = make_proxy(score=0.5, egress="198.51.100.9")
-    mine = make_proxy(score=0.1, egress="198.51.100.8")
-    lease(mine if state_ == "active" else None, state_=state_)
-    session = "s#egress=198.51.100.9"
-
-    assert connect(session)[2] is pinned
-    assert state.sticky[session][0] == pinned.key
-    assert state.stats["lease_requests"] == 0 and state.stats["lease_refused"] == 0
-
-
-def test_a_pin_nobody_has_is_still_strict_with_a_lease(dialer, make_proxy):
-    lease(make_proxy(egress="198.51.100.8"))
-
-    with pytest.raises(ConnectionError):
-        connect("s#egress=198.51.100.9")
-
-    assert dialer.proxies == []
-
-
-@pytest.mark.parametrize("session", ["s", "s#egress=192.0.2.1"], ids=["no-pin", "matching-pin"])
-def test_an_upstream_lease_goes_through_the_upstream_without_a_proxy(dialer, ups, make_proxy, session):
+def test_an_upstream_lease_goes_through_the_upstream_without_a_proxy(dialer, ups, make_proxy):
     u = ups()
     make_proxy()
     lease(u)
     att = routing.Attempt()
 
-    r, w, p = connect(session, att)
+    r, w, p = connect("s", att)
 
     assert p is None and dialer.direct == [u] and dialer.proxies == []
     assert att.u is u and u.conns == 1 and u.counts["dial_ok"] == 1
     assert state.sticky == {}
-
-
-def test_a_pin_wins_over_an_upstream_lease(dialer, ups, make_proxy):
-    u = ups()
-    pinned = make_proxy(egress="198.51.100.9")
-    lease(u)
-
-    assert connect("s#egress=198.51.100.9")[2] is pinned
-    assert dialer.direct == []
 
 
 @pytest.mark.parametrize("error, counter", [
@@ -442,7 +401,7 @@ def test_a_lease_port_uses_the_exit_of_its_lease(dialer, sessions, make_proxy, r
     held(mine)
 
     assert through_port(request_bytes) == reply + b"server reply"
-    assert sessions == [f"job#egress={mine.egress}"]
+    assert sessions == ["job"]
     assert [p for p, _ in dialer.proxies] == [mine]
     assert state.stats["lease_port_refused"] == 0 and state.sticky == {}
 
@@ -458,7 +417,7 @@ def test_a_lease_port_ignores_the_login_of_the_client(dialer, sessions, make_pro
     held(mine)
 
     assert through_port(request_bytes) == reply + b"server reply"
-    assert sessions == [f"job#egress={mine.egress}"]
+    assert sessions == ["job"]
     assert [p for p, _ in dialer.proxies] == [mine]
 
 
@@ -510,7 +469,7 @@ def test_a_lease_port_takes_no_other_proxy_with_the_same_exit_ip(dialer, session
     mine = make_proxy(egress="198.51.100.7")
     make_proxy(egress="198.51.100.7")
     held(mine)
-    mine.ok = False  # out of rotation: the main port would take the other one for egress=198.51.100.7
+    mine.ok = False  # out of rotation: the other one has the same exit IP
 
     assert through_port(CONNECT).endswith(REFUSED_BODY)
     assert dialer.proxies == [] and kicks == [1]
@@ -525,6 +484,17 @@ def test_a_lease_port_does_not_fail_over_from_a_dead_exit(dialer, sessions, kick
     assert through_port(CONNECT).startswith(REFUSED_HTTP)
     assert [p for p, _ in dialer.proxies] == [mine]
     assert state.stats["requests_fail"] == 1 and state.stats["lease_port_refused"] == 0
+
+
+@pytest.mark.parametrize("recorded, current", [("", "198.51.100.7"), ("198.51.100.7", ""), ("", "")],
+                         ids=["not-recorded", "unknown-now", "never-known"])
+def test_a_lease_port_refuses_an_exit_whose_address_is_not_known(dialer, sessions, make_proxy, recorded, current):
+    mine = make_proxy(egress=current)
+    held(mine, egress=recorded)
+
+    assert through_port(CONNECT).endswith(REFUSED_BODY)
+    assert through(inbound.handle_client, http_login("job", "lease")).endswith(REFUSED_BODY)
+    assert dialer.proxies == []
 
 
 def test_a_lease_port_exits_through_an_upstream(dialer, sessions, ups):
@@ -543,7 +513,7 @@ def test_a_lease_port_reads_the_exit_for_every_connection(dialer, sessions, make
     x.target, x.egress = second, second.egress
     through_port(CONNECT)
 
-    assert sessions == [f"job#egress={first.egress}", f"job#egress={second.egress}"]
+    assert sessions == ["job", "job"]
     assert [p for p, _ in dialer.proxies] == [first, second]
 
 
@@ -565,11 +535,7 @@ def test_status_and_metrics_show_the_lease_ports(monkeypatch):
     assert "proxy_pool_lease_port_refused_total 3\n" in metrics
 
 
-# --- the password "lease": a lease port chosen by the login, on the main port and on AUTH_PORT -----
-
-LOGIN_PORTS = pytest.mark.parametrize("handler", [inbound.handle_client, inbound.handle_client_auth],
-                                      ids=["main", "auth"])
-
+# --- the password "lease": a lease port chosen by the login -----
 
 def http_login(user, password):
     token = base64.b64encode(f"{user}:{password}".encode())
@@ -584,34 +550,31 @@ def socks_login(user, password):
 SOCKS_LOGGED_IN = b"\x05\x02\x01\x00"  # the method choice and the accepted login
 
 
-@LOGIN_PORTS
 @pytest.mark.parametrize("login, reply", [
     (http_login, b"HTTP/1.1 200 Connection established\r\n\r\n"),
     (socks_login, SOCKS_LOGGED_IN + b"\x05\x00\x00\x01" + bytes(6)),
 ], ids=["http", "socks5"])
-def test_the_lease_password_uses_the_exit_of_the_lease(dialer, sessions, make_proxy, handler, login, reply):
+def test_the_lease_password_uses_the_exit_of_the_lease(dialer, sessions, make_proxy, login, reply):
     make_proxy(score=0.1)
     mine = make_proxy(score=0.9)
     lease(mine, name="job")
 
-    assert through(handler, login("job", "lease")) == reply + b"server reply"
-    assert sessions == [f"job#egress={mine.egress}"]
+    assert through(inbound.handle_client, login("job", "lease")) == reply + b"server reply"
+    assert sessions == ["job"]
     assert [p for p, _ in dialer.proxies] == [mine]
     assert state.sticky == {}
 
 
-@LOGIN_PORTS
-def test_the_lease_password_exits_through_an_upstream(dialer, sessions, ups, handler):
+def test_the_lease_password_exits_through_an_upstream(dialer, sessions, ups):
     u = ups()
     lease(u, name="job")
 
-    assert through(handler, http_login("job", "lease")).endswith(b"server reply")
+    assert through(inbound.handle_client, http_login("job", "lease")).endswith(b"server reply")
     assert dialer.direct == [u] and dialer.proxies == []
 
 
-@LOGIN_PORTS
 @pytest.mark.parametrize("state_", [None, "lost", "unavailable", "expired"])
-def test_the_lease_password_without_an_active_lease_refuses(dialer, sessions, make_proxy, handler, state_):
+def test_the_lease_password_without_an_active_lease_refuses(dialer, sessions, make_proxy, state_):
     mine = make_proxy()  # has the lease's exit IP, and still must not be used
     state.sticky["job"] = (mine.key, time.monotonic())  # nor does the sticky session of the name count
     if state_ == "expired":
@@ -619,10 +582,10 @@ def test_the_lease_password_without_an_active_lease_refuses(dialer, sessions, ma
     elif state_:
         lease(None, name="job", state_=state_, egress=mine.egress)
 
-    response = through(handler, http_login("job", "lease"))
+    response = through(inbound.handle_client, http_login("job", "lease"))
 
     assert response.startswith(REFUSED_HTTP) and response.endswith(REFUSED_BODY)
-    assert through(handler, socks_login("job", "lease")) == SOCKS_LOGGED_IN + b"\x05\x01\x00\x01" + bytes(6)
+    assert through(inbound.handle_client, socks_login("job", "lease")) == SOCKS_LOGGED_IN + b"\x05\x01\x00\x01" + bytes(6)
     assert dialer.proxies == []
     assert state.stats["requests_denied"] == 2 and state.stats["requests_fail"] == 0
     assert state.stats["lease_refused"] == 2 and state.stats["lease_port_refused"] == 0
@@ -658,7 +621,6 @@ def test_the_lease_password_without_a_name_never_reaches_the_pool(dialer, sessio
     make_proxy()
 
     assert through(inbound.handle_client, http_login("", "lease")).startswith(REFUSED_HTTP)
-    assert through(inbound.handle_client_auth, http_login("", "lease")).startswith(b"HTTP/1.1 407 ")
     assert dialer.proxies == []
 
 
@@ -672,21 +634,28 @@ def test_the_login_does_not_count_on_a_lease_port_even_with_the_lease_password(d
     assert [p for p, _ in dialer.proxies] == [mine]
 
 
-@LOGIN_PORTS
 @pytest.mark.parametrize("password", ["x", "Lease", "lease2"])
-def test_other_passwords_leave_a_name_without_a_lease_to_the_pool(dialer, sessions, make_proxy, handler, password):
+def test_other_passwords_leave_a_name_without_a_lease_to_the_pool(dialer, sessions, make_proxy, password):
     mine = make_proxy()
 
-    assert through(handler, http_login("job", password)).endswith(b"server reply")
+    assert through(inbound.handle_client, http_login("job", password)).endswith(b"server reply")
     assert sessions == ["job"]
     assert state.sticky["job"][0] == mine.key
 
 
-@LOGIN_PORTS
-def test_an_egress_pin_works_as_before(dialer, sessions, make_proxy, handler):
-    other, mine = make_proxy(), make_proxy()
+def test_an_egress_pin_is_refused_and_does_not_fall_back_to_the_lease(dialer, sessions, make_proxy):
+    mine = make_proxy()
     lease(mine, name="job")
 
-    assert through(handler, http_login("job", f"egress={other.egress}")).endswith(b"server reply")
-    assert sessions == [f"job#egress={other.egress}"]
-    assert [p for p, _ in dialer.proxies] == [other]
+    response = through(inbound.handle_client, http_login("job", f"egress={mine.egress}"))
+
+    assert response.endswith(b"proxy-pool: egress= pins were removed, use a lease\n")
+    assert sessions == [] and dialer.proxies == []
+
+
+def test_the_login_does_not_count_on_a_lease_port_even_with_an_egress_pin(dialer, sessions, make_proxy):
+    mine = make_proxy()
+    held(mine)
+
+    assert through_port(http_login("job", "egress=198.51.100.1")).endswith(b"server reply")
+    assert [p for p, _ in dialer.proxies] == [mine]

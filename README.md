@@ -13,7 +13,7 @@
 - **One port, any client.** HTTP `CONNECT` and SOCKS5 on the same port. No SDK and no rotation logic in your code.
 - **Failures are handled for you.** If a proxy cannot open the tunnel, or the server never answers, the request moves to the next proxy before your client notices.
 - **Hostile proxies get banned.** Every check verifies TLS certificates; a proxy caught forging one is confirmed against other proxies and banned.
-- **Sessions when you need them.** Stick to one exit IP by username, or pin an exact exit IP and get a refusal rather than a silent switch.
+- **Sessions when you need them.** Stick to one exit IP by username.
 - **Leases for accounts.** Name your target and get one stable exit that was probed against it, managed over a token-protected [API](#session-leases).
 - **Nothing to install besides Python.** Standard library only, one container, a status page and Prometheus metrics built in.
 
@@ -81,50 +81,13 @@ curl -x socks5h://job1:x@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
 
 If the proxy dies, the session moves to another one. An idle session is forgotten after `STICKY_TTL` (30 minutes). Sessions live in memory and do not survive a restart.
 
-### Pinning an exit IP
-
-When a session must never change its address, put `egress=<IP>` in the password, using an IP you got from the request above:
-
-```bash
-curl -x http://job1:egress=203.0.113.7@localhost:8080 https://www.cloudflare.com/cdn-cgi/trace
-```
-
-Only proxies exiting through that IP are used. Proxies seen changing their exit IP within the last 24 hours do not qualify. If none is available, the request is refused; it never falls back to another address. The username is optional: the pin applies without one too.
-
-The password is not authentication. It means something only as `egress=<IP>` or as the word `lease`, which [routes strictly through a lease](#send-traffic-through-a-lease); any other value is ignored.
+The password is not authentication. It means something only as the word `lease`, which [routes strictly through a lease](#send-traffic-through-a-lease); any other value is ignored, except one that starts with `egress=`, which is [refused](#refusals).
 
 If a [lease](#session-leases) has the same name as the session, the lease decides the exit.
 
-### Browsers (port with 407)
-
-Browsers such as Chrome send the proxy login only after the proxy answers `407 Proxy Authentication Required`. The main port accepts clients without a login, so it never asks, and the browser's requests end up without a session. Set `AUTH_PORT` to open a second port that requires one:
-
-```bash
-docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:8082:8082 -p 127.0.0.1:9100:9100 \
-  -e AUTH_PORT=8082 ghcr.io/zxibizz/proxy-pool
-```
-
-The username names the session, and the password `egress=<IP>` [pins the exit IP](#pinning-an-exit-ip): a login `name:egress=<IP>`. Without a pin, use any non-empty password; the password `lease` [routes through the lease](#send-traffic-through-a-lease) of that name.
-
-Chrome takes only the address on the command line. Give the login when it prompts, or through your automation tool (`page.authenticate()` in Puppeteer, the `proxy` option in Playwright):
-
-```bash
-chromium --proxy-server=http://pool:8082
-```
-
-> [!IMPORTANT]
-> A headless browser has nobody to answer a prompt. Where the login is set some other way, typically by an extension (FlareSolverr does this for a proxy with a login), it may silently fail to apply, and the browser then connects directly, from your own address. Give such a browser a [lease port](#lease-ports-no-login), which asks for no login.
-
-On this port:
-
-- HTTP requests without a username (and without `egress=<IP>`) get `407`.
-- SOCKS5 requires the login too: a client that offers no username/password method is rejected (`0xff`), and an empty username without `egress=<IP>` fails the login. Chrome has no SOCKS5 authentication, so give it the `http://` address.
-
-The login only names a session: any username is accepted. It is not access control, so keep this port as private as the main one.
-
 ### Lease ports (no login)
 
-Some clients cannot authenticate to a proxy at all; a headless browser is the usual case. For them the pool can hand a [lease](#session-leases) a port of its own that asks for no login. Set `LEASE_PORT_RANGE` to the ports it may hand out, `8090-8099` or a single `8090`, and ask for one with `"port": true` when you `PUT` the lease:
+Some clients cannot authenticate to a proxy at all; a headless browser is the usual case: given a proxy with a login (FlareSolverr with one, for example), it silently connects directly, from your own address. For them the pool can hand a [lease](#session-leases) a port of its own that asks for no login. Set `LEASE_PORT_RANGE` to the ports it may hand out, `8090-8099` or a single `8090`, and ask for one with `"port": true` when you `PUT` the lease:
 
 ```bash
 docker run -p 127.0.0.1:8090-8092:8090-8092 -p 127.0.0.1:8081:8081 -p 127.0.0.1:9100:9100 \
@@ -153,7 +116,7 @@ chromium --proxy-server=http://pool:8090
 - `port` is `null` when the lease did not ask for one, when `LEASE_PORT_RANGE` is empty, or when every port is taken; in the last case `reason` says `no free lease port`. The lease itself works as usual, and a later `PUT` gets a port once one is free.
 - All ports of the range listen from the start (at most 1000; each takes a socket per address family). They speak HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
 - Every connection goes where the [login `<lease>:lease`](#send-traffic-through-a-lease) would take it on the main port: through the current exit of the lease, so after the exit changes, new connections use the new one.
-- A port that no lease holds refuses the connection (`502` `proxy-pool: lease port 8090 has no lease`, SOCKS5 `0x01`). So does the port of a lease that is not `active`, or whose exit is out of rotation or has changed its address (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. In no case is another proxy tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
+- A port that no lease holds refuses the connection (`502` `proxy-pool: lease port 8090 has no lease`, SOCKS5 `0x01`). So does the port of a lease that is not `active`, or whose exit is out of rotation or has changed its address (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. In no case is another proxy tried, not even one with the same exit IP.
 - Traffic does not extend the `ttl` of the lease, so your program has to `GET` it regularly. With [`STATE_FILE`](#persistence) a lease keeps its port across a restart if the number is still in the range; without it, `PUT` the lease again and read the port anew.
 - The client must not go around the proxy on an error. Where a leak of your own address matters, also block its direct route to the internet.
 
@@ -166,9 +129,10 @@ chromium --proxy-server=http://pool:8090
 | Plain `http://` request | `403` | |
 | Port not in `ALLOWED_PORTS` | `403` | `0x02` |
 | Malformed host name | `400` | `0x01` |
-| No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
+| No proxy could open the tunnel | `502` | `0x04` |
 | Any other login with the lease's name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
 | Password `lease` or a [lease port](#lease-ports-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
+| Password starting with `egress=`: exit IP pins were removed, use a [lease](#session-leases) | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
 ## Session leases
@@ -307,17 +271,9 @@ The lease name is the proxy username. Use the word `lease` as the password:
 curl -x http://job1:lease@localhost:8080 https://example.com/
 ```
 
-This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#lease-ports-no-login).
+This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5 on the main port, exactly like a [lease port](#lease-ports-no-login).
 
-If your client needs one particular address, put the lease's `exit` into the password instead:
-
-```bash
-curl -x http://job1:egress=203.0.113.7@localhost:8080 https://example.com/
-```
-
-With `egress=` the request is [pinned](#pinning-an-exit-ip) to that address or refused. An `egress=` that differs from the lease's exit wins over the lease, and so does any `egress=` while the lease has no exit: the request is routed by the pin alone, to that address or nowhere. So when `generation` changes, take the new `exit` into the password.
-
-Without `lease` or `egress=` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after expiry, `DELETE` or a restart of the pool without [`STATE_FILE`](#persistence), the name is an ordinary sticky session again and **may leave through any address** (with `STATE_FILE` the lease survives a restart and refuses traffic while it is `verifying`). A request through a lease uses its exit or is refused; it is never retried through another one.
+Without `lease` (`http://job1@localhost:8080`, or any other password) the lease is applied too, but only while it exists: after expiry, `DELETE` or a restart of the pool without [`STATE_FILE`](#persistence), the name is an ordinary sticky session again and **may leave through any address** (with `STATE_FILE` the lease survives a restart and refuses traffic while it is `verifying`). A request through a lease uses its exit or is refused; it is never retried through another one.
 
 A lease name is not a credential: anyone who can reach the proxy port can use it, and the status port shows the leases with their exit IPs.
 
@@ -327,7 +283,7 @@ Exits change rarely on purpose. Exits are told apart by IP address: another prox
 
 - **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The preferred egress is probed even if the proxy is new to the pool (so a client can get its address back after a pool restart). The **previous exit wins** if it passes, then `prefer_egress`, then the fastest, with `prefer_upstream_margin` in favor of an upstream.
 - **Loss.** The exit is probed every `LEASE_REPROBE_SECONDS`, and sooner after a failed request. It is lost after `LEASE_LOSS_FAILS` failed probes in a row, or when the proxy leaves the pool and its reserve, changes its exit IP or is banned, or the upstream goes down. A faster candidate is no reason to switch.
-- **`on_loss`.** A lost lease refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
+- **`on_loss`.** A lost lease refuses traffic. With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
 - **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so.
 - **New `probe_url`.** The current exit is kept if it reaches the new target. If nothing reaches it, the old exit stays and `reason` says so.
 - **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
@@ -353,7 +309,7 @@ By default everything lives in memory: after a restart the pool is collected ane
 Nothing restored is trusted as it is:
 
 - A restored proxy is out of rotation until it passes a check. These checks start at once. It keeps its age, so it can serve a lease right away.
-- A restored lease that had an exit is `verifying` and refuses traffic (except as [pinned](#send-traffic-through-a-lease) by `egress=`). It becomes `active` again, with the same `generation`, once the exit has passed a check with the same exit IP and passes a probe.
+- A restored lease that had an exit is `verifying` and refuses traffic. It becomes `active` again, with the same `generation`, once the exit has passed a check with the same exit IP and passes a probe.
 - It is lost, and `on_loss` applies, when the proxy leaves the pool and its reserve or is banned, the exit IP differs, the upstream goes down, or `LEASE_LOSS_FAILS` probes fail in a row. One failed check is not a loss. An exit still not seen `RECHECK_SECONDS` (plus `CHECK_TIMEOUT`) after the restored pool has been checked is lost too.
 - A `PUT` does not move a `verifying` lease: it tries to verify the exit and, if that is not possible yet, answers with the `reason` `verifying the restored exit, retry later`. A new exit is selected only after the loss, and not before the restored pool has been checked.
 - Expired leases and bans are dropped. A restored lease expires within `LEASE_TTL_MAX`, and of more than `MAX_SESSIONS` leases those expiring last are kept.
@@ -376,7 +332,7 @@ The [Compose file](examples/docker-compose.yml) and the [Kubernetes manifest](ex
 3. **Score.** Lower is better: time to the server's first reply in checks, plus any extra delay seen on real requests (relative to what is normal for that site), divided by reliability.
 4. **Select.** Many listed addresses share an exit IP, so the best proxy of each exit IP is ranked, and one is picked at random from the top third (at least 10). Diversity of addresses matters more than raw speed.
 5. **Fail over.** Up to `DIAL_ATTEMPTS` proxies per request. If the tunnel opens but the server does not answer the TLS `ClientHello` in time, the same `ClientHello` is replayed through another proxy. Once data flows both ways, nothing is retried.
-6. **Stick.** A named session stays on its proxy; a pinned session stays on its exit IP or is refused.
+6. **Stick.** A named session stays on its proxy.
 7. **Keep a reserve.** Good proxies that dropped out are remembered. When fewer than `RESERVE_BELOW` are alive, they are tried first.
 8. **Ban forgers.** A certificate error, during a check or after a client aborts a handshake, is verified against up to two other proxies with different exit IPs. If they see a valid certificate, the offender is banned for `MITM_BAN_SECONDS`. A site with a broken certificate bans nobody.
 
@@ -399,12 +355,13 @@ Everything is set through environment variables. Durations are in seconds.
 | Variable | Default | Meaning |
 |---|---|---|
 | `LISTEN_PORT` | `8080` | Proxy port (HTTP `CONNECT` and SOCKS5) |
-| `AUTH_PORT` | `0` | A second proxy port that [requires a login](#browsers-port-with-407), for browsers. `0`: off |
 | `LEASE_PORT_RANGE` | empty | Proxy ports without a login, [handed to leases that ask](#lease-ports-no-login): `8090-8099` or `8090`, at most 1000. Empty: off. The old `LEASE_PORTS` setting stops the start with an error |
 | `METRICS_PORT` | `9100` | Status page, JSON, metrics and health endpoints |
 | `ALLOWED_PORTS` | `443` | Comma-separated destination ports. Meant for TLS: the client must speak first, and its first message may be replayed through another proxy |
 | `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page |
 | `UI_FILE` | bundled `ui.html` | HTML file of the status page |
+
+Removed: the password `egress=<IP>` (use a [lease](#session-leases); such a password is refused) and `AUTH_PORT` (clients that cannot log in use [lease ports](#lease-ports-no-login); a non-zero value stops the start).
 
 ### Collecting and checking
 
@@ -415,7 +372,7 @@ Everything is set through environment variables. Durations are in seconds.
 | `MAX_CANDIDATES` | `40000` | Cap on proxies checked per refresh (random sample of the new ones; the reserve always goes first) |
 | `RECHECK_SECONDS` | `120` | Pause between rechecks of the pool |
 | `RECHECK_DROP` | `3` | Consecutive failed checks before a proxy is removed |
-| `CHECK_URL` | `https://www.cloudflare.com/cdn-cgi/trace` | URL fetched through every proxy. The exit IP is read from an `ip=` line in the response; pinning depends on it |
+| `CHECK_URL` | `https://www.cloudflare.com/cdn-cgi/trace` | URL fetched through every proxy. The exit IP is read from an `ip=` line in the response; leases tell exits apart by it |
 | `CHECK_EXPECT` | `ip=` | Text the response must contain |
 | `CHECK_TIMEOUT` | `10.0` | Time limit for a check of a pooled proxy |
 | `CHECK_CONCURRENCY` | `300` | Parallel checks per check cycle, per upstream if any. Lower it on a weak router or VPN |

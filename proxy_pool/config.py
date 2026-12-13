@@ -96,8 +96,8 @@ API_MAX_BODY = env("API_MAX_BODY", 16384)
 API_MAX_CONNECTIONS = env("API_MAX_CONNECTIONS", 16)
 METRICS_MAX_CONNECTIONS = env("METRICS_MAX_CONNECTIONS", 32)
 HTTP_REQUEST_DEADLINE = env("HTTP_REQUEST_DEADLINE", 10)
-# A second proxy port (HTTP and SOCKS5) that requires a login, for browsers: they send one only after a 407.
-AUTH_PORT = env("AUTH_PORT", 0)  # 0: off
+if env("AUTH_PORT", 0):
+    raise SystemExit("AUTH_PORT was removed: clients that cannot log in use lease ports (LEASE_PORT_RANGE)")
 
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # lease names
 

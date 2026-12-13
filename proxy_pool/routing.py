@@ -17,28 +17,11 @@ from .util import close, ip_literal
 
 # --- picking a proxy and connecting through the pool --------------------------------------------
 
-def sticky_key(user, password):
-    """Sticky session key: the username, or with password "egress=<IP>" the username plus the pinned egress IP.
-    The pin holds without a username too. None: no session."""
-    if password.startswith("egress=") and password[7:]:
-        return f"{user}#egress={password[7:]}"
-    return user or None
-
-
 def pick(exclude, session=None):
-    pin = session.partition("#egress=")[2] if session else ""
     if session and session in sticky:
         p = pool.get(sticky[session][0])
-        if p and p.ok and p.key not in exclude and (not pin or (p.egress == pin and p.egress_flip < time.time() - 86400)):
+        if p and p.ok and p.key not in exclude:
             return p
-    if pin:
-        # Strict pinning: only proxies with this egress IP. If there is none, refuse: a client that sends account
-        # cookies through the session must not silently end up on a different address.
-        # A proxy whose egress IP changed within the last day does not qualify: a rotating gateway would exit elsewhere.
-        cutoff = time.time() - 86400
-        rest = [p for p in list(pool.values())
-                if p.ok and p.key not in exclude and p.egress == pin and p.egress_flip < cutoff]
-        return min(rest, key=lambda p: p.score) if rest else None
     # Many listed addresses reach the internet through the same IP. For each egress IP take the proxy with the best
     # score, rank the egress IPs by it and pick at random from the top share (PICK_TOP_SHARE, at least PICK_TOP_MIN
     # of them). The rest are a fallback, reached once the better ones have been tried in this request.
@@ -126,25 +109,13 @@ class Attempt:
                 note_fault(p, u, downs, t, suspend=True)
 
 
-def lease_route(session):
-    """What the lease named by the session key (the part before "#") says, see leases.route. ("none", None) also when
-    an explicit egress= pin differs from the lease's exit: the pin wins and the request is routed without the lease."""
-    if not session:
-        return "none", None
-    via, target = leases.route(session.partition("#")[0])
-    pin = session.partition("#egress=")[2]
-    if pin and via != "none" and (via == "refuse" or target.egress != pin):
-        return "none", None
-    return via, target
-
-
 async def connect_via_pool(host, port, session, att):
     """Opens a tunnel to host:port: through the exit of the session's lease, otherwise through the pool, failing over
     on errors. Returns (reader, writer, proxy); the proxy is None when a lease exits through an upstream directly."""
     if att.leased:  # asked again after a silent exit: no other exit may carry this request
-        leases.kick_name(session.partition("#")[0])
+        leases.kick_name(session)
         raise ConnectionError("the leased exit did not reply")
-    via, target = lease_route(session)
+    via, target = leases.route(session, strict=att.lease_only) if session else ("none", None)
     if via == "none" and att.lease_only:
         via = "refuse"
     if via == "none":
@@ -167,7 +138,7 @@ async def connect_via_pool(host, port, session, att):
             return await dial_upstream(target, host, port, att)
         return await dial_through(host, port, att, lambda tried: None if target.key in tried else target)
     except ConnectionError:
-        leases.kick_name(session.partition("#")[0])
+        leases.kick_name(session)
         raise
 
 

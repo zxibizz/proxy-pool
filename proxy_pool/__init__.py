@@ -23,9 +23,9 @@ What it does:
   ClientHello within FIRST_BYTE_TIMEOUT: the ClientHello is resent through another proxy. A drop after the
   exchange has started is not retried, that is up to the client;
 - sticky sessions: the proxy username (http://<session>@host:port, socks5://<session>:x@host:port) pins one
-  egress to the session while it is alive (and for at most STICKY_TTL of idle time); the password
-  "egress=<IP>" pins it strictly: only proxies with that egress IP, and if there are none the request is
-  refused (502 / 0x04) instead of using another egress. A password without "egress=" is still not checked;
+  egress to the session while it is alive (and for at most STICKY_TTL of idle time). The password "lease"
+  routes strictly through the lease of that name; other passwords are not checked, except that one starting
+  with "egress=" (a removed feature) is refused (502 / 0x01);
 - METRICS_PORT serves / (pool page, ui.html), /status (JSON: the pool), POST /test (a request through the
   pool), /metrics (Prometheus), /healthz, /readyz (alive >= READY_MIN);
 - UPSTREAMS (comma-separated SOCKS5 host:port, e.g. two VPN exits vpn-a:1080,vpn-b:1080; the old name is

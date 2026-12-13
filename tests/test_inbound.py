@@ -77,7 +77,8 @@ def socks_reply(code):
 @pytest.mark.parametrize("auth, session", [
     (None, None),
     ("alice:", "alice"),
-    ("alice:egress=203.0.113.7", "alice#egress=203.0.113.7"),
+    ("alice:x", "alice"),
+    (":secret", None),
 ])
 def test_http_connect_passes_target_and_session_to_the_pool(pool_calls, auth, session):
     response = serve(connect_request("example.com:443", auth))
@@ -116,7 +117,7 @@ def test_http_rejects_a_bad_connect_target(pool_calls, target):
 
 @pytest.mark.parametrize("user, password, session", [
     ("alice", "x", "alice"),
-    ("alice", "egress=203.0.113.7", "alice#egress=203.0.113.7"),
+    ("", "secret", None),
 ])
 def test_socks5_login_names_the_session(pool_calls, user, password, session):
     response = serve(socks_login(user, password))
@@ -160,69 +161,25 @@ def test_socks5_refuses_unsupported_auth_methods(pool_calls):
     assert pool_calls == []
 
 
-def serve_auth(data):
-    return serve(data, inbound.handle_client_auth)
+PINS = [("alice", "egress=203.0.113.7"), ("", "egress=203.0.113.7"), ("alice", "egress=")]
 
 
-AUTH_REQUIRED = (b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy-pool"\r\n'
-                 b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+@pytest.mark.parametrize("user, password", PINS, ids=["named", "no-name", "empty"])
+def test_a_removed_egress_pin_is_refused_over_http(pool_calls, user, password):
+    response = serve(connect_request("example.com:443", f"{user}:{password}"))
 
-
-@pytest.mark.parametrize("request_bytes", [
-    connect_request("example.com:443"),
-    connect_request("example.com:443", ":"),
-    connect_request("example.com:443", ":secret"),
-    connect_request("example.com:443", ":egress="),
-    b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic !!!x\r\n\r\n",
-    b"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Bearer token\r\n\r\n",
-    b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
-], ids=["no-header", "empty", "no-username", "empty-pin", "bad-base64", "not-basic", "plain-http"])
-def test_auth_port_asks_for_a_login_over_http(pool_calls, request_bytes):
-    assert serve_auth(request_bytes) == AUTH_REQUIRED
+    assert response.startswith(b"HTTP/1.1 502 Bad Gateway")
+    assert response.endswith(b"\r\n\r\nproxy-pool: egress= pins were removed, use a lease\n")
     assert pool_calls == []
-    assert state.stats["requests_auth_required"] == 1
-    assert state.stats["requests_denied"] == 0
+    assert state.stats["requests_denied"] == 1 and state.stats["requests_fail"] == 0
     assert state.stats["active_conns"] == 0
 
 
-@pytest.mark.parametrize("auth, session", [
-    ("alice:", "alice"),
-    ("alice:egress=203.0.113.7", "alice#egress=203.0.113.7"),
-    (":egress=203.0.113.7", "#egress=203.0.113.7"),
-])
-def test_auth_port_passes_the_session_of_an_http_login(pool_calls, auth, session):
-    response = serve_auth(connect_request("example.com:443", auth))
+@pytest.mark.parametrize("user, password", PINS, ids=["named", "no-name", "empty"])
+def test_a_removed_egress_pin_is_refused_over_socks5(pool_calls, user, password):
+    response = serve(socks_login(user, password))
 
-    assert pool_calls == [("example.com", 443, session)]
-    assert response.startswith(b"HTTP/1.1 502 Bad Gateway")
-    assert state.stats["requests_auth_required"] == 0
-
-
-@pytest.mark.parametrize("user, password, session", [
-    ("alice", "x", "alice"),
-    ("alice", "egress=203.0.113.7", "alice#egress=203.0.113.7"),
-    ("", "egress=203.0.113.7", "#egress=203.0.113.7"),
-])
-def test_auth_port_passes_the_session_of_a_socks5_login(pool_calls, user, password, session):
-    response = serve_auth(socks_login(user, password))
-
-    assert pool_calls == [("example.com", 443, session)]
-    assert response == b"\x05\x02" + b"\x01\x00" + socks_reply(4)
-
-
-@pytest.mark.parametrize("request_bytes, reply", [
-    (socks_anonymous("example.com", 443), b"\x05\xff"),
-    (socks_login("", "secret"), b"\x05\x02\x01\x01"),
-], ids=["no-login-method", "empty-username"])
-def test_auth_port_refuses_socks5_without_a_session(pool_calls, request_bytes, reply):
-    assert serve_auth(request_bytes) == reply
+    assert response == b"\x05\x02" + b"\x01\x00" + socks_reply(1)
     assert pool_calls == []
-    assert state.stats["requests_auth_required"] == 1
+    assert state.stats["requests_denied"] == 1 and state.stats["requests_fail"] == 0
     assert state.stats["active_conns"] == 0
-
-
-def test_main_port_still_accepts_a_login_without_a_session(pool_calls):
-    response = serve(connect_request("example.com:443", ":secret"))
-
-    assert pool_calls == [("example.com", 443, None)]
-    assert response.startswith(b"HTTP/1.1 502 Bad Gateway")

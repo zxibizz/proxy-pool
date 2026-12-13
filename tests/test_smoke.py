@@ -45,14 +45,13 @@ def test_module_serves_status_and_metrics(tmp_path):
     # No sources and no upstreams: the process starts without any outbound traffic.
     sources = tmp_path / "sources.txt"
     sources.write_text("")
-    listen_port, metrics_port, auth_port, lease_port = free_ports(4)
+    listen_port, metrics_port, lease_port = free_ports(3)
     env = os.environ | {
         "SOURCES_FILE": str(sources),
         "UPSTREAMS": "",
         "UPSTREAM": "",
         "LISTEN_PORT": str(listen_port),
         "METRICS_PORT": str(metrics_port),
-        "AUTH_PORT": str(auth_port),
         "LEASE_PORT_RANGE": str(lease_port),
     }
     log_path = tmp_path / "proxy_pool.log"
@@ -72,10 +71,6 @@ def test_module_serves_status_and_metrics(tmp_path):
                     time.sleep(0.1)
             assert isinstance(json.loads(status), dict)
             assert "proxy_pool_alive" in get(metrics_port, "/metrics")
-            with socket.create_connection(("127.0.0.1", auth_port), timeout=5) as client:
-                client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
-                assert client.makefile("rb").read().startswith(b"HTTP/1.1 407 ")
-            assert 'proxy_pool_requests_total{result="auth_required"} 1' in get(metrics_port, "/metrics")
             with socket.create_connection(("127.0.0.1", lease_port), timeout=5) as client:
                 client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
                 reply = client.makefile("rb").read()
@@ -90,22 +85,24 @@ def test_module_serves_status_and_metrics(tmp_path):
                 process.wait()
 
 
-@pytest.mark.parametrize("other", ["LISTEN_PORT", "METRICS_PORT", "API_PORT"])
-def test_module_refuses_an_auth_port_already_in_use_by_another_listener(tmp_path, other):
-    ports = dict(zip(["LISTEN_PORT", "METRICS_PORT", "API_PORT"], map(str, free_ports(3))))
-    env = os.environ | ports | {"AUTH_PORT": ports[other], "API_TOKEN": "test", "UPSTREAMS": "", "UPSTREAM": ""}
+@pytest.mark.parametrize("name, value, message", [
+    ("AUTH_PORT", "8082", "AUTH_PORT was removed: clients that cannot log in use lease ports (LEASE_PORT_RANGE)"),
+    ("LEASE_PORTS", "8090=job", "LEASE_PORTS was replaced by LEASE_PORT_RANGE and the port field of a lease"),
+])
+def test_module_refuses_a_removed_setting(tmp_path, name, value, message):
     result = subprocess.run(
-        [sys.executable, "-m", "proxy_pool"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20
+        [sys.executable, "-m", "proxy_pool"], env=os.environ | {name: value}, cwd=tmp_path,
+        capture_output=True, text=True, timeout=20
     )
 
     assert result.returncode == 1
-    assert f"AUTH_PORT and {other} are both {ports[other]}" in result.stderr
+    assert message in result.stderr
 
 
-@pytest.mark.parametrize("other", ["LISTEN_PORT", "AUTH_PORT", "METRICS_PORT", "API_PORT"])
+@pytest.mark.parametrize("other", ["LISTEN_PORT", "METRICS_PORT", "API_PORT"])
 def test_module_refuses_a_lease_port_already_in_use_by_another_listener(tmp_path, other):
-    names = ["LISTEN_PORT", "AUTH_PORT", "METRICS_PORT", "API_PORT"]
-    ports = dict(zip(names, map(str, free_ports(4))))
+    names = ["LISTEN_PORT", "METRICS_PORT", "API_PORT"]
+    ports = dict(zip(names, map(str, free_ports(3))))
     env = os.environ | ports | {"LEASE_PORT_RANGE": ports[other], "API_TOKEN": "test", "UPSTREAMS": "",
                                 "UPSTREAM": ""}
     result = subprocess.run(
@@ -114,13 +111,3 @@ def test_module_refuses_a_lease_port_already_in_use_by_another_listener(tmp_path
 
     assert result.returncode == 1
     assert f"LEASE_PORT_RANGE and {other} both use port {ports[other]}" in result.stderr
-
-
-def test_module_refuses_the_replaced_lease_ports_setting(tmp_path):
-    result = subprocess.run(
-        [sys.executable, "-m", "proxy_pool"], env=os.environ | {"LEASE_PORTS": "8090=job"}, cwd=tmp_path,
-        capture_output=True, text=True, timeout=20,
-    )
-
-    assert result.returncode == 1
-    assert "LEASE_PORTS was replaced by LEASE_PORT_RANGE and the port field of a lease" in result.stderr
