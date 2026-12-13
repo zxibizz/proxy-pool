@@ -266,6 +266,39 @@ def test_a_lease_that_never_expires_is_restored(path, probe, clock, old_proxy, m
     assert leases.get("s")["expires"] is None
 
 
+@pytest.mark.parametrize("first, second", [(0, 3600), (3600, 0)])
+def test_queued_puts_leave_ttl_and_expiry_consistent(path, probe, clock, old_proxy, first, second):  # noqa: F811
+    old_proxy()
+    put(ttl=600)
+
+    async def run():
+        async with lease().lock:
+            puts = []
+            for ttl in (first, second):
+                puts.append(asyncio.ensure_future(leases.put("s", {"ttl": ttl, "probe_url": URL})))
+                await asyncio.sleep(0)
+                leases.get("s")
+        await asyncio.gather(*puts)
+
+    asyncio.run(run())
+    expires = clock.now + second if second else math.inf
+    assert (lease().ttl, lease().expires) == (second, expires)
+    restart(path)
+    assert (lease().ttl, lease().expires) == (second, expires)
+
+
+@pytest.mark.parametrize("expires", [math.inf, math.nan])
+def test_a_lease_with_a_broken_expiry_does_not_stop_the_save(path, probe, old_proxy, expires):  # noqa: F811
+    old_proxy()
+    put("bad")
+    put("good")
+    put("forever", ttl=0)
+    lease("bad").expires = expires
+    lease("forever").expires = expires
+    restart(path)
+    assert set(state.leases) == {"good", "forever"} and lease("forever").expires == math.inf
+
+
 def test_config_changes_do_not_reject_the_file(path, probe, make_upstream, monkeypatch):  # noqa: F811
     u = make_upstream()
     put(upstreams=["vpn-a"], ttl=7200)

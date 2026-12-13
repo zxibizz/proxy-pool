@@ -340,7 +340,7 @@ Nothing restored is trusted as it is:
 - It is lost, and `on_loss` applies, when the proxy leaves the pool and its reserve or is banned, the exit IP differs, the upstream goes down, or `LEASE_LOSS_FAILS` probes fail in a row. One failed check is not a loss. An exit still not seen `RECHECK_SECONDS` (plus `CHECK_TIMEOUT`) after the restored pool has been checked is lost too.
 - A `PUT` does not move a `verifying` lease: it tries to verify the exit and, if that is not possible yet, answers with the `reason` `verifying the restored exit, retry later`. A new exit is selected only after the loss, and not before the restored pool has been checked.
 - Expired leases and bans are dropped. A restored lease expires within `LEASE_TTL_MAX`, and of more than `MAX_SESSIONS` leases those expiring last are kept.
-- A lease with `ttl` `0` is restored without an expiry. Without `STATE_FILE` it does not survive a restart, like any other lease.
+- A lease with `ttl` `0` is restored without an expiry. Without `STATE_FILE` it does not survive a restart, like any other lease. A version without such leases rejects a state file that holds one and starts empty.
 
 The file is replaced atomically and readable by its owner only; keep it private, since `probe_url` may carry secrets of yours. A file that cannot be read (damaged, or of another format version) is logged and ignored, and a failure to write is logged without stopping the pool. One file belongs to one instance: run a single replica.
 

@@ -475,13 +475,14 @@ async def put(name, params):
         if len(leases) >= MAX_SESSIONS:
             raise SessionLimit(f"too many sessions (MAX_SESSIONS={MAX_SESSIONS})")
         lease = leases[name] = Lease(name=name, **params)
-    # ttl is set here too: a get() while this waits for the lock must not renew by the old one
+    # The only place a put sets them, together and before waiting for the lock: the latest put wins
     lease.ttl, lease.expires = params["ttl"], _deadline(params["ttl"])
     async with lease.lock:
         if leases.get(name) is not lease:
             return _reply(lease)
         for key, value in params.items():
-            setattr(lease, key, value)
+            if key != "ttl":  # set above with expires; an older put here would split the pair
+                setattr(lease, key, value)
         _set_port(lease)
         if lease.state == "verifying":
             await _verify(lease)  # never a selection while the exit may still be there

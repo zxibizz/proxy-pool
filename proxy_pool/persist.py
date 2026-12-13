@@ -50,7 +50,12 @@ def _lease_record(lease):
 
 def _snapshot():
     now = time.time()
-    held = [x for x in leases.values() if x.expires > now]
+    held = []
+    for lease in leases.values():
+        if lease.ttl and not math.isfinite(lease.expires):  # one bad lease must not cost the whole file
+            log(f"state: lease {lease.name} has no valid expiry, not saved")
+        elif not lease.ttl or lease.expires > now:  # ttl 0: written as null whatever expires holds
+            held.append(lease)
     proxies = dict(pool)
     for lease in held:  # an exit suspended to the reserve: left out, the restart would cost the lease its exit
         if isinstance(lease.target, Proxy) and lease.target.key in reserve:
