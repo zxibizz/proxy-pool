@@ -12,6 +12,7 @@ from proxy_pool import inbound, leases, routing, state, status, upstream
 from proxy_pool.errors import Dead, LeaseRefused, Refused, Slow, UpstreamDown
 from proxy_pool.leases import Lease
 from proxy_pool.upstream import Upstream
+from tests.test_leases import old_proxy, probe, put  # noqa: F401
 
 HELLO = b"\x16\x03\x01\x00\x05hello"
 
@@ -80,6 +81,8 @@ def lease(target=None, name="s", state_="active", **kwargs):
     kwargs.setdefault("egress", target.egress if target else "")  # as leases records it when taking an exit
     x = state.leases[name] = Lease(name=name, probe_url="https://target.example/ping", target=target, state=state_,
                                    expires=time.time() + 600, **kwargs)
+    if x.port is not None:
+        state.port_leases[x.port] = name
     return x
 
 
@@ -382,13 +385,15 @@ def test_status_and_metrics_show_the_leases(make_proxy):
     assert metrics.count("# TYPE proxy_pool_leases gauge") == 1
 
 
-# --- lease ports (LEASE_PORTS): no login, the exit of one lease or a refusal ----------------------
+# --- lease ports (LEASE_PORT_RANGE): no login, the exit of the lease that holds one, or a refusal --
 
 CONNECT = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
 SOCKS_TARGET = b"\x05\x01\x00\x03\x0bexample.com\x01\xbb"
 SOCKS_ANONYMOUS = b"\x05\x01\x00" + SOCKS_TARGET
 REFUSED_HTTP = b"HTTP/1.1 502 Bad Gateway"
 REFUSED_BODY = b"proxy-pool: lease job has no exit\n"
+NO_LEASE_BODY = b"proxy-pool: lease port 8090 has no lease\n"
+SOCKS_REFUSED = b"\x05\x00\x05\x01\x00\x01" + bytes(6)
 
 
 def through(handler, request):
@@ -403,9 +408,14 @@ def through(handler, request):
     return asyncio.run(run())
 
 
-def through_port(request, name="job"):
-    """What the client of the lease port of `name` gets back."""
-    return through(inbound.lease_handler(name), request)
+def through_port(request, port=8090):
+    """What the client of a lease port gets back."""
+    return through(inbound.lease_handler(port), request)
+
+
+def held(target=None, **kwargs):
+    """The lease "job", holding the lease port 8090."""
+    return lease(target, name="job", port=8090, wants_port=True, **kwargs)
 
 
 @pytest.fixture
@@ -429,7 +439,7 @@ def sessions(monkeypatch):
 def test_a_lease_port_uses_the_exit_of_its_lease(dialer, sessions, make_proxy, request_bytes, reply):
     make_proxy(score=0.1)
     mine = make_proxy(score=0.9)
-    lease(mine, name="job")
+    held(mine)
 
     assert through_port(request_bytes) == reply + b"server reply"
     assert sessions == [f"job#egress={mine.egress}"]
@@ -445,34 +455,61 @@ def test_a_lease_port_uses_the_exit_of_its_lease(dialer, sessions, make_proxy, r
 def test_a_lease_port_ignores_the_login_of_the_client(dialer, sessions, make_proxy, request_bytes, reply):
     other, mine = make_proxy(), make_proxy()
     lease(other, name="other")
-    lease(mine, name="job")
+    held(mine)
 
     assert through_port(request_bytes) == reply + b"server reply"
     assert sessions == [f"job#egress={mine.egress}"]
     assert [p for p, _ in dialer.proxies] == [mine]
 
 
-@pytest.mark.parametrize("state_", [None, "lost", "unavailable", "expired"])
+@pytest.mark.parametrize("state_", ["lost", "unavailable", "verifying"])
 def test_a_lease_port_without_an_active_lease_refuses(dialer, sessions, make_proxy, state_):
     mine = make_proxy()  # has the lease's exit IP, and still must not be used
-    if state_ == "expired":
-        lease(mine, name="job").expires = time.time() - 1
-    elif state_:
-        lease(None, name="job", state_=state_, egress=mine.egress)
+    held(None, state_=state_, egress=mine.egress)
 
     response = through_port(CONNECT)
 
     assert response.startswith(REFUSED_HTTP) and response.endswith(REFUSED_BODY)
-    assert through_port(SOCKS_ANONYMOUS) == b"\x05\x00\x05\x01\x00\x01" + bytes(6)
+    assert through_port(SOCKS_ANONYMOUS) == SOCKS_REFUSED
     assert dialer.proxies == [] and state.sticky == {}
     assert state.stats["lease_port_refused"] == 2
     assert state.stats["requests_denied"] == 2 and state.stats["requests_fail"] == 0
 
 
+@pytest.mark.parametrize("gone", ["never held", "another port", "expired"])
+def test_a_lease_port_that_no_lease_holds_refuses(dialer, sessions, make_proxy, gone):
+    mine = make_proxy()
+    if gone == "another port":
+        lease(mine, name="job", port=8091, wants_port=True)
+    elif gone == "expired":
+        held(mine).expires = time.time() - 1
+
+    response = through_port(CONNECT)
+
+    assert response.startswith(REFUSED_HTTP) and response.endswith(NO_LEASE_BODY)
+    assert through_port(SOCKS_ANONYMOUS) == SOCKS_REFUSED
+    assert through_port(http_login("job", "lease")).endswith(NO_LEASE_BODY)  # the login does not count
+    assert dialer.proxies == [] and sessions == [] and state.sticky == {}
+    assert state.stats["lease_port_refused"] == 3 and state.stats["requests_denied"] == 3
+
+
+def test_a_port_asked_for_with_put_leads_to_the_exit(dialer, sessions, probe, old_proxy, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8090,))
+    mine = old_proxy()
+
+    assert put("job", port=True)["port"] == 8090
+    assert through_port(CONNECT).endswith(b"server reply")
+    assert [p for p, _ in dialer.proxies] == [mine]
+
+    leases.delete("job")
+
+    assert through_port(CONNECT).endswith(NO_LEASE_BODY)
+
+
 def test_a_lease_port_takes_no_other_proxy_with_the_same_exit_ip(dialer, sessions, kicks, make_proxy):
     mine = make_proxy(egress="198.51.100.7")
     make_proxy(egress="198.51.100.7")
-    lease(mine, name="job")
+    held(mine)
     mine.ok = False  # out of rotation: the main port would take the other one for egress=198.51.100.7
 
     assert through_port(CONNECT).endswith(REFUSED_BODY)
@@ -482,7 +519,7 @@ def test_a_lease_port_takes_no_other_proxy_with_the_same_exit_ip(dialer, session
 def test_a_lease_port_does_not_fail_over_from_a_dead_exit(dialer, sessions, kicks, make_proxy):
     mine = make_proxy(egress="198.51.100.7")
     make_proxy(egress="198.51.100.7")
-    lease(mine, name="job")
+    held(mine)
     dialer.fail[mine] = Dead("no route")
 
     assert through_port(CONNECT).startswith(REFUSED_HTTP)
@@ -492,7 +529,7 @@ def test_a_lease_port_does_not_fail_over_from_a_dead_exit(dialer, sessions, kick
 
 def test_a_lease_port_exits_through_an_upstream(dialer, sessions, ups):
     u = ups()
-    lease(u, name="job")
+    held(u)
 
     assert through_port(CONNECT).endswith(b"server reply")
     assert dialer.direct == [u] and dialer.proxies == []
@@ -500,7 +537,7 @@ def test_a_lease_port_exits_through_an_upstream(dialer, sessions, ups):
 
 def test_a_lease_port_reads_the_exit_for_every_connection(dialer, sessions, make_proxy):
     first, second = make_proxy(), make_proxy()
-    x = lease(first, name="job")
+    x = held(first)
 
     through_port(CONNECT)
     x.target, x.egress = second, second.egress
@@ -511,15 +548,20 @@ def test_a_lease_port_reads_the_exit_for_every_connection(dialer, sessions, make
 
 
 def test_status_and_metrics_show_the_lease_ports(monkeypatch):
-    monkeypatch.setattr(status, "LEASE_PORTS", {8090: "job"})
+    monkeypatch.setattr(status, "LEASE_PORT_RANGE", (8090, 8091, 8092))
+    held()
     state.stats["lease_port_refused"] = 3
 
     shown = json.loads(status.status_json())
     metrics = status.metrics_text()
 
-    assert shown["lease_ports"] == [{"port": 8090, "lease": "job"}]
+    assert shown["lease_port_range"] == "8090-8092"
+    assert (shown["lease_ports_used"], shown["lease_ports_free"]) == (1, 2)
+    assert [(x["name"], x["port"]) for x in shown["leases"]] == [("job", 8090)]
     assert shown["lease_port_refused"] == 3
     assert 'proxy_pool_lease_port{port="8090",name="job"} 1\n' in metrics
+    assert 'proxy_pool_lease_ports{state="used"} 1\n' in metrics
+    assert 'proxy_pool_lease_ports{state="free"} 2\n' in metrics
     assert "proxy_pool_lease_port_refused_total 3\n" in metrics
 
 
@@ -623,7 +665,7 @@ def test_the_lease_password_without_a_name_never_reaches_the_pool(dialer, sessio
 def test_the_login_does_not_count_on_a_lease_port_even_with_the_lease_password(dialer, sessions, make_proxy):
     other, mine = make_proxy(), make_proxy()
     lease(other, name="other")
-    lease(mine, name="job")
+    held(mine)
 
     through_port(http_login("other", "lease"))
 

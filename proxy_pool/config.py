@@ -102,20 +102,28 @@ AUTH_PORT = env("AUTH_PORT", 0)  # 0: off
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # lease names
 
 
-def parse_lease_ports(text):
-    """ "port=lease,port=lease" as {port: lease name}; a mistake stops the start."""
-    ports = {}
-    for item in filter(None, (x.strip() for x in text.split(","))):
-        number, _, name = (x.strip() for x in item.partition("="))
-        if not re.fullmatch(r"[0-9]{1,5}", number) or not 1 <= int(number) <= 65535:
-            raise SystemExit(f"LEASE_PORTS: {item!r}: expected port=lease with a port from 1 to 65535")
-        if not NAME_RE.fullmatch(name):
-            raise SystemExit(f"LEASE_PORTS: {item!r}: expected port=lease, a lease name is 1 to 64 of A-Za-z0-9._-")
-        if int(number) in ports:
-            raise SystemExit(f"LEASE_PORTS: port {int(number)} is listed twice")
-        ports[int(number)] = name
-    return ports
+LEASE_PORTS_MAX = 1000  # in LEASE_PORT_RANGE
 
 
-# Proxy ports without a login, each bound to one lease: for clients that cannot authenticate to a proxy.
-LEASE_PORTS = parse_lease_ports(env("LEASE_PORTS", ""))  # empty: off
+def parse_port_range(text):
+    """ "N-M" or "N" as a tuple of ports, empty text as no ports; a mistake stops the start."""
+    text = text.strip()
+    if not text:
+        return ()
+    match = re.fullmatch(r"([0-9]{1,5})(?:\s*-\s*([0-9]{1,5}))?", text)
+    if not match:
+        raise SystemExit(f"LEASE_PORT_RANGE: {text!r}: expected a port or a range such as 8090-8099")
+    first, last = int(match[1]), int(match[2] or match[1])
+    if not (1 <= first <= 65535 and 1 <= last <= 65535):
+        raise SystemExit(f"LEASE_PORT_RANGE: {text!r}: a port is from 1 to 65535")
+    if first > last:
+        raise SystemExit(f"LEASE_PORT_RANGE: {text!r}: the first port is above the last one")
+    if last - first >= LEASE_PORTS_MAX:
+        raise SystemExit(f"LEASE_PORT_RANGE: {text!r}: at most {LEASE_PORTS_MAX} ports")
+    return tuple(range(first, last + 1))
+
+
+if os.environ.get("LEASE_PORTS"):
+    raise SystemExit("LEASE_PORTS was replaced by LEASE_PORT_RANGE and the port field of a lease")
+# Proxy ports without a login, handed out to leases that ask for one: for clients that cannot authenticate to a proxy.
+LEASE_PORT_RANGE = parse_port_range(env("LEASE_PORT_RANGE", ""))  # empty: off

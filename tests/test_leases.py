@@ -834,6 +834,7 @@ def test_default_params(probe):
     assert leases.parse_params({"probe_url": URL}) == {
         "probe_url": URL, "prefer_egress": "", "upstreams": [], "prefer_upstream_margin": 0.0,
         "min_switch_seconds": 1800, "max_switches_per_day": 4, "on_loss": "refuse", "ttl": 3600,
+        "wants_port": False,
     }
 
 
@@ -945,3 +946,101 @@ def test_no_probe_cap(probe, clock, old_proxy, budget):
     for _ in range(5):
         recheck()
     assert len(probe.calls) == 6 and not state.probe_times
+
+
+# --- lease ports handed out on request ("port": true) ---------------------------------------------
+
+
+@pytest.fixture
+def ports(monkeypatch):
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8090, 8091))
+
+
+def test_a_port_is_given_only_on_request_and_kept(ports, probe, old_proxy):
+    old_proxy()
+
+    assert put("plain")["port"] is None and state.port_leases == {}
+    assert put("a", port=True)["port"] == 8090
+    assert put("b", port=True)["port"] == 8091
+    leases.delete("a")
+    assert put("b", port=True)["port"] == 8091  # kept although a lower one is free
+    assert leases.get("b")["port"] == 8091
+    assert state.port_leases == {8091: "b"}
+
+
+@pytest.mark.parametrize("params", [{}, {"port": False}], ids=["left out", "false"])
+def test_a_put_without_the_port_frees_it(ports, probe, old_proxy, params):
+    old_proxy()
+    put("a", port=True)
+
+    assert put("a", **params)["port"] is None
+    assert state.port_leases == {} and leases.port_holder(8090) is None
+
+
+@pytest.mark.parametrize("end", ["delete", "expiry on a connection", "expiry in a round", "expiry before a put"])
+def test_the_end_of_a_lease_frees_its_port(ports, probe, clock, old_proxy, end):
+    old_proxy()
+    put("a", port=True, ttl=60)
+    put("b", port=True, ttl=600)
+    assert leases.port_holder(8090) == "a"
+
+    if end == "delete":
+        assert leases.delete("a")["port"] == 8090  # the last view
+    else:
+        clock.now += 61
+    if end == "expiry on a connection":
+        assert leases.port_holder(8090) is None
+    elif end == "expiry in a round":
+        recheck()
+
+    if end != "expiry before a put":
+        assert state.port_leases == {8091: "b"}
+    assert put("c", port=True)["port"] == 8090
+
+
+def test_a_lease_that_expired_meanwhile_takes_no_port(ports, probe, clock, old_proxy):
+    old_proxy()
+    put("a", ttl=60)
+    lease = state.leases["a"]
+    lease.wants_port = True
+    clock.now += 61
+
+    leases._set_port(lease)
+
+    assert lease.port is None and state.port_leases == {} and "a" not in state.leases
+
+
+def test_without_a_free_port_the_lease_works_and_gets_one_later(ports, probe, old_proxy):
+    old_proxy()
+    put("a", port=True)
+    put("b", port=True)
+
+    view = put("c", port=True)
+
+    assert (view["state"], view["port"], view["reason"]) == ("active", None, "no free lease port")
+    assert leases.get("c")["reason"] == "no free lease port"
+    leases.delete("a")
+    view = put("c", port=True)
+    assert (view["port"], view["reason"]) == (8090, "")
+
+
+def test_no_free_port_is_added_to_another_reason(ports, probe):
+    put("a", port=True)
+    put("b", port=True)
+
+    assert put("c", port=True)["reason"] == "no exit passed the probe; no free lease port"
+
+
+def test_without_a_range_there_is_no_port_and_no_reason(probe, old_proxy):
+    old_proxy()
+
+    view = put("a", port=True)
+
+    assert (view["state"], view["port"], view["reason"]) == ("active", None, "")
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", 8090, []])
+def test_port_must_be_a_boolean(probe, value):
+    with pytest.raises(ValueError, match="port must be true or false"):
+        put("a", port=value)
+    assert not state.leases

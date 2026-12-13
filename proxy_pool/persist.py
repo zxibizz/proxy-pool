@@ -28,7 +28,8 @@ LEASE_PARAMS = ("probe_url", "prefer_egress", "upstreams", "prefer_upstream_marg
                 "max_switches_per_day", "on_loss", "ttl")
 LEASE_STATE = ("state", "egress", "exit_id", "generation", "since", "chosen_at", "selected_at", "selected_url",
                "switches", "expires", "latency", "colo", "reason", "retry")
-LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_STATE
+LEASE_PORT = ("wants_port", "port")  # not in a file written before lease ports were handed out
+LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_PORT + LEASE_STATE
 _numbers = itertools.count(1)  # snapshots in the order they were taken
 _writing = threading.Lock()
 _written = 0  # the number of the snapshot in the file
@@ -38,7 +39,7 @@ _written = 0  # the number of the snapshot in the file
 
 
 def _lease_record(lease):
-    record = {key: getattr(lease, key) for key in ("name",) + LEASE_PARAMS + LEASE_STATE}
+    record = {key: getattr(lease, key) for key in ("name",) + LEASE_PARAMS + LEASE_PORT + LEASE_STATE}
     record["switches"] = list(lease.switches)  # changed in place, while a thread may be writing the snapshot
     target = lease.target
     record["via"] = None if target is None else "proxy" if isinstance(target, Proxy) else "upstream"
@@ -170,6 +171,8 @@ def _proxy(record):
 
 
 def _lease(record, proxies):
+    if isinstance(record, dict) and not set(LEASE_PORT) & set(record):
+        record = {**record, "wants_port": False, "port": None}
     _record(record, LEASE_FIELDS, "lease")
     name = record["name"]
     _check(isinstance(name, str) and NAME_RE.fullmatch(name), "lease name")
@@ -179,9 +182,13 @@ def _lease(record, proxies):
     params = {key: record[key] for key in LEASE_PARAMS}
     params["upstreams"] = []
     params["ttl"] = min(_count(record["ttl"], "lease ttl"), LEASE_TTL_MAX)
+    params["port"] = record["wants_port"]
     params = leases_mod.parse_params(params)
     params["upstreams"] = upstreams
     lease = leases_mod.Lease(name=name, **params)
+    number = record["port"]
+    _check(number is None or lease.wants_port and type(number) is int and 0 < number < 65536, "lease port")
+    lease.port = number  # as saved: leases.restore_ports decides whether it is still to be had
     lease.state = record["state"]
     _check(lease.state in ("active", "verifying", "lost", "unavailable"), "lease state")
     lease.egress = _text(record["egress"], "lease egress")
@@ -271,6 +278,7 @@ def load(path):
             log(f"state: lease {lease.name}: the exit {addr(lease.target)} is banned")
             lease.target = None
     leases.update(held)
+    leases_mod.restore_ports(held.values())
     stats["restoring"] = int(bool(pool))
     log(f"state: restored {len(pool)} proxies and {len(held)} leases from {path}")
     return True

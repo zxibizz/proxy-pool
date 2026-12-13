@@ -7,7 +7,7 @@ import time
 from . import leases, state
 from .checker import client_hosts
 from .config import (
-    ALLOWED_PORTS, CHECK, CHECK_CONCURRENCY, CHECK_EXPECT, CHECK_URL, LEASE_PORTS, LISTEN_PORT, MITM_BAN_SECONDS,
+    ALLOWED_PORTS, CHECK, CHECK_CONCURRENCY, CHECK_EXPECT, CHECK_URL, LEASE_PORT_RANGE, LISTEN_PORT, MITM_BAN_SECONDS,
     PICK_TOP_MIN, PICK_TOP_SHARE, PROXY_ADDRESS, READY_MIN, RECHECK_SECONDS, REFRESH_SECONDS, RESERVE_BELOW,
     TLS, TLS_CHECK_HOSTS, UI_FILE, UPSTREAM,
 )
@@ -90,8 +90,12 @@ def metrics_text():
         g("proxy_pool_lease_generation", x.generation, f'{{name="{x.name}"}}')
     g("proxy_pool_lease_requests_total", stats["lease_requests"], kind="counter")
     g("proxy_pool_lease_refused_total", stats["lease_refused"], kind="counter")
-    for port, name in LEASE_PORTS.items():
-        g("proxy_pool_lease_port", 1, f'{{port="{port}",name="{name}"}}')
+    for x in held:
+        if x.port is not None:
+            g("proxy_pool_lease_port", 1, f'{{port="{x.port}",name="{x.name}"}}')
+    used = sum(x.port is not None for x in held)
+    g("proxy_pool_lease_ports", used, '{state="used"}')
+    g("proxy_pool_lease_ports", len(LEASE_PORT_RANGE) - used, '{state="free"}')
     g("proxy_pool_lease_port_refused_total", stats["lease_port_refused"], kind="counter")
     g("proxy_pool_lease_probes_total", stats["lease_probes"], kind="counter")
     g("proxy_pool_lease_probes_skipped_total", stats["lease_probes_skipped"], kind="counter")
@@ -109,6 +113,8 @@ def status_json():
     lat = sorted(p.latency for p in live if p.latency)
     top = top_keys()
     now = time.time()
+    held = lease_snapshot()
+    used = sum(x.port is not None for x in held)
     return json.dumps({
         "now": now, "started": STARTED,
         "alive": len(live), "egress_ips": len({p.egress or p.host for p in live}), "size": len(allp),
@@ -129,8 +135,9 @@ def status_json():
                        "concurrency": CHECK_CONCURRENCY, **u.counts} for u in UPSTREAMS],
         "listen_port": LISTEN_PORT, "proxy_address": PROXY_ADDRESS, "allowed_ports": sorted(ALLOWED_PORTS),
         "active_connections": stats["active_conns"], "sticky_sessions": len(sticky),
-        "leases": [leases.view(x) for x in lease_snapshot()],
-        "lease_ports": [{"port": port, "lease": name} for port, name in LEASE_PORTS.items()],
+        "leases": [leases.view(x) for x in held],
+        "lease_port_range": f"{LEASE_PORT_RANGE[0]}-{LEASE_PORT_RANGE[-1]}" if LEASE_PORT_RANGE else "",
+        "lease_ports_used": used, "lease_ports_free": len(LEASE_PORT_RANGE) - used,
         "lease_port_refused": stats["lease_port_refused"],
         "bytes": {"up": stats["bytes_up"], "down": stats["bytes_down"]},
         "first_byte": {"fail": stats["first_byte_fail"], "retry": stats["first_byte_retry"]},

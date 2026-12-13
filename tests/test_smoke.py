@@ -53,7 +53,7 @@ def test_module_serves_status_and_metrics(tmp_path):
         "LISTEN_PORT": str(listen_port),
         "METRICS_PORT": str(metrics_port),
         "AUTH_PORT": str(auth_port),
-        "LEASE_PORTS": f"{lease_port}=job",
+        "LEASE_PORT_RANGE": str(lease_port),
     }
     log_path = tmp_path / "proxy_pool.log"
     with log_path.open("wb") as log:
@@ -79,7 +79,7 @@ def test_module_serves_status_and_metrics(tmp_path):
             with socket.create_connection(("127.0.0.1", lease_port), timeout=5) as client:
                 client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
                 reply = client.makefile("rb").read()
-                assert reply.startswith(b"HTTP/1.1 502 ") and reply.endswith(b"lease job has no exit\n")
+                assert reply.startswith(b"HTTP/1.1 502 ") and reply.endswith(f"lease port {lease_port} has no lease\n".encode())
             assert "proxy_pool_lease_port_refused_total 1" in get(metrics_port, "/metrics")
         finally:
             process.terminate()
@@ -106,11 +106,21 @@ def test_module_refuses_an_auth_port_already_in_use_by_another_listener(tmp_path
 def test_module_refuses_a_lease_port_already_in_use_by_another_listener(tmp_path, other):
     names = ["LISTEN_PORT", "AUTH_PORT", "METRICS_PORT", "API_PORT"]
     ports = dict(zip(names, map(str, free_ports(4))))
-    env = os.environ | ports | {"LEASE_PORTS": f"{ports[other]}=job", "API_TOKEN": "test", "UPSTREAMS": "",
+    env = os.environ | ports | {"LEASE_PORT_RANGE": ports[other], "API_TOKEN": "test", "UPSTREAMS": "",
                                 "UPSTREAM": ""}
     result = subprocess.run(
         [sys.executable, "-m", "proxy_pool"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20
     )
 
     assert result.returncode == 1
-    assert f"LEASE_PORTS and {other} both use port {ports[other]}" in result.stderr
+    assert f"LEASE_PORT_RANGE and {other} both use port {ports[other]}" in result.stderr
+
+
+def test_module_refuses_the_replaced_lease_ports_setting(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "proxy_pool"], env=os.environ | {"LEASE_PORTS": "8090=job"}, cwd=tmp_path,
+        capture_output=True, text=True, timeout=20,
+    )
+
+    assert result.returncode == 1
+    assert "LEASE_PORTS was replaced by LEASE_PORT_RANGE and the port field of a lease" in result.stderr

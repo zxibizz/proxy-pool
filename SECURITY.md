@@ -11,7 +11,7 @@ Please report vulnerabilities privately through [GitHub Security Advisories](htt
 - Detection of certificate forgers is best effort: a proxy that intercepts selectively can pass checks.
 - Neither the proxy port nor the status port has authentication. A sticky session name is a label, not a credential. Expose both only to trusted clients.
 - `AUTH_PORT` does not authenticate anyone: it makes a client send a login, and any name is accepted. Expose it like the proxy port.
-- A port of `LEASE_PORTS` has no authentication and gives anyone who reaches it the exit of its lease: open it only to the clients meant to use that lease (network policy or firewall). Without an active lease it refuses.
+- A port of `LEASE_PORT_RANGE` has no authentication and gives anyone who reaches it the exit of the lease that holds it, whichever that is at the moment: open the range only to the clients meant to use those leases (network policy or firewall). A port without an active lease refuses.
 - The status port shows lease names and their exits (`/status`, `/metrics`).
 - The lease API (off unless `API_PORT` is set) requires a bearer token and speaks plain HTTP: do not publish its port. Whoever holds the token can make the pool probe `https` URLs through third-party proxies and upstreams, and change or delete leases.
 - The API and status ports limit the connections served at once (`API_MAX_CONNECTIONS`, `METRICS_MAX_CONNECTIONS`) and the time to send a request (`HTTP_REQUEST_DEADLINE`). Leases are limited in number (`MAX_SESSIONS`), and their probes per minute (`LEASE_MAX_PROBES_PER_MINUTE`).

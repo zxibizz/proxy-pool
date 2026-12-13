@@ -12,11 +12,11 @@ from . import upstream as upstream_mod
 from .checker import is_banned
 from .config import (
     CHECK_TIMEOUT, LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
-    LEASE_MIN_SELECT_INTERVAL, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX, MAX_SESSIONS,
-    NAME_RE, RECHECK_SECONDS,
+    LEASE_MIN_SELECT_INTERVAL, LEASE_PORT_RANGE, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX,
+    MAX_SESSIONS, NAME_RE, RECHECK_SECONDS,
 )
 from .proxy import Proxy
-from .state import background, leases, pool, probe_times, reserve, stats
+from .state import background, leases, pool, port_leases, probe_times, reserve, stats
 from .upstream import Upstream, live_upstreams
 from .util import ip_literal, log
 
@@ -25,6 +25,7 @@ TTL_MIN = 60
 LIMIT_REACHED = "max_switches_per_day reached"
 NO_EXIT = "no exit passed the probe"
 NO_BUDGET = "probe budget exhausted"
+NO_PORT = "no free lease port"
 VERIFY_POLL = 1.0  # how often a restored lease looks whether its exit has been checked
 _wake = None  # asyncio.Event of lease_loop: out-of-schedule recheck
 
@@ -44,7 +45,9 @@ class Lease:
     max_switches_per_day: int = 4
     on_loss: str = "refuse"  # "refuse" or "switch"
     ttl: int = LEASE_TTL
+    wants_port: bool = False  # the "port" parameter of the client
 
+    port: int | None = None  # the lease port held, of LEASE_PORT_RANGE
     target: Proxy | Upstream | None = None
     # "active", "lost", "unavailable" or "verifying" (restored by persist.py, refuses until the exit is seen again);
     # "deleted" in a reply to a request that outlived it
@@ -86,7 +89,7 @@ def parse_params(params):
     if not isinstance(params, dict):
         raise ValueError("parameters must be an object")
     known = ("probe_url", "prefer_egress", "upstreams", "prefer_upstream_margin", "min_switch_seconds",
-             "max_switches_per_day", "on_loss", "ttl")
+             "max_switches_per_day", "on_loss", "ttl", "port")
     unknown = sorted(str(k) for k in params if k not in known)
     if unknown:
         raise ValueError(f"unknown parameters: {', '.join(unknown)}")
@@ -112,6 +115,9 @@ def parse_params(params):
     on_loss = params.get("on_loss", "refuse")
     if on_loss not in ("refuse", "switch"):
         raise ValueError('on_loss must be "refuse" or "switch"')
+    wants_port = params.get("port", False)
+    if not isinstance(wants_port, bool):
+        raise ValueError("port must be true or false")
     return {
         "probe_url": probe_url,
         "prefer_egress": prefer_egress,
@@ -121,6 +127,7 @@ def parse_params(params):
         "max_switches_per_day": _number(params, "max_switches_per_day", 4, 0, 1000),
         "on_loss": on_loss,
         "ttl": _number(params, "ttl", min(LEASE_TTL, LEASE_TTL_MAX), TTL_MIN, LEASE_TTL_MAX),
+        "wants_port": wants_port,
     }
 
 
@@ -141,6 +148,9 @@ def _switches_today(lease):
 def view(lease, reason=None):
     """What the client is told about a lease; `reason` replaces the stored one for this reply only."""
     target = lease.target
+    reason = lease.reason if reason is None else reason
+    if lease.wants_port and lease.port is None and LEASE_PORT_RANGE and lease.state != "deleted":
+        reason = f"{reason}; {NO_PORT}" if reason else NO_PORT
     return {
         "name": lease.name,
         "state": lease.state,
@@ -153,7 +163,8 @@ def view(lease, reason=None):
         "since": lease.since if target else None,
         "switches_today": _switches_today(lease),
         "expires": lease.expires,
-        "reason": lease.reason if reason is None else reason,
+        "reason": reason,
+        "port": lease.port,
     }
 
 
@@ -161,7 +172,7 @@ def _live(name):
     """The lease by name, dropping it if it has expired."""
     lease = leases.get(name)
     if lease is not None and lease.expires <= time.time():
-        del leases[name]
+        _forget(name)
         return None
     return lease
 
@@ -169,7 +180,53 @@ def _live(name):
 def _expire():
     now = time.time()
     for name in [n for n, x in leases.items() if x.expires <= now]:
-        del leases[name]
+        _forget(name)
+
+
+def _forget(name):
+    _release_port(leases.pop(name))
+
+
+def _release_port(lease):
+    if lease.port is not None:
+        del port_leases[lease.port]
+        lease.port = None
+
+
+def _take_port(lease, number):
+    lease.port = number
+    port_leases[number] = lease.name
+
+
+def _set_port(lease):
+    """Gives the lease the lease port it asks for, the lowest free one, or takes the port back."""
+    if not lease.wants_port:
+        _release_port(lease)
+    elif lease.port is None:
+        _expire()  # an expired lease holds its port until it is dropped
+        number = next((x for x in LEASE_PORT_RANGE if x not in port_leases), None)
+        # _expire may have dropped this very lease: a port held by it would never be freed
+        if number is not None and leases.get(lease.name) is lease:
+            _take_port(lease, number)
+
+
+def restore_ports(restored):
+    """Ports of the leases just loaded: the saved number if it is still in the range and free, else a new one."""
+    others = []
+    for lease in restored:
+        number, lease.port = lease.port, None
+        if lease.wants_port and number in LEASE_PORT_RANGE and number not in port_leases:
+            _take_port(lease, number)
+        else:
+            others.append(lease)
+    for lease in others:  # only now: a new number must not be one that another lease had
+        _set_port(lease)
+
+
+def port_holder(port):
+    """The name of the lease that holds this lease port; None if no live lease does."""
+    lease = _live(port_leases.get(port))
+    return None if lease is None else lease.name
 
 
 def _exit_id(target, result=None):
@@ -378,6 +435,7 @@ async def put(name, params):
             return _reply(lease)
         for key, value in params.items():
             setattr(lease, key, value)
+        _set_port(lease)
         if lease.state == "verifying":
             await _verify(lease)  # never a selection while the exit may still be there
             if lease.state == "verifying":
@@ -406,8 +464,9 @@ def delete(name):
     lease = _live(name)
     if lease is None:
         return None
-    del leases[name]
-    return view(lease)
+    last = view(lease)
+    _forget(name)
+    return last
 
 
 def _slow_refusal(lease):

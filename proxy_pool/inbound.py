@@ -6,6 +6,7 @@ import re
 from .checker import note_host
 from .config import ALLOWED_PORTS, HANDSHAKE_TIMEOUT, MAX_CONNS
 from .errors import LeaseRefused
+from .leases import port_holder
 from .routing import Attempt, connect_via_pool, sticky_key, tunnel
 from .state import leases, stats
 from .util import close, ip_literal
@@ -45,7 +46,7 @@ def split_hostport(s, default_port):
 
 def parse_login(user, password):
     """(session key, lease) of a proxy login. The password "lease" binds the connection to the lease <user>, the way a
-    port of LEASE_PORTS does; any other login names no lease (None). An empty name is a lease nobody has, so a client
+    lease port does; any other login names no lease (None). An empty name is a lease nobody has, so a client
     that lost its lease name is refused rather than sent through the pool."""
     return sticky_key(user, password), user if password == "lease" else None
 
@@ -60,14 +61,20 @@ def lease_session(name):
 
 
 def bind(session, lease):
-    """(session key, Attempt) of a request. With a lease, from a port of LEASE_PORTS or from the login, the session
+    """(session key, Attempt) of a request. With a lease, from a lease port or from the login, the session
     of the login gives way to the lease's exit, and nothing else will do."""
     if lease is None:
         return session, Attempt()
     return lease_session(lease), Attempt(lease_only=True)
 
 
-async def handle_http(first, cr, cw, require_auth=False, lease=None):
+def refuse_free_port():
+    """Counts a request on a lease port that no lease holds: it never goes to the pool."""
+    stats["requests_denied"] += 1
+    stats["lease_port_refused"] += 1
+
+
+async def handle_http(first, cr, cw, require_auth=False, lease_port=None):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
         head, rest = await read_head_with(first, cr)
     lines = head.decode("latin-1").split("\r\n")
@@ -105,7 +112,13 @@ async def handle_http(first, cr, cw, require_auth=False, lease=None):
                        f"{'/'.join(map(str, sorted(ALLOWED_PORTS)))}")
             return
         note_host(host)
-        name = asked if lease is None else lease  # on a lease port the login does not count
+        name = asked
+        if lease_port is not None:  # on a lease port the login does not count
+            name = port_holder(lease_port)
+            if name is None:
+                refuse_free_port()
+                http_reply(cw, "502 Bad Gateway", f"proxy-pool: lease port {lease_port} has no lease")
+                return
         session, att = bind(session, name)
         try:
             ur, uw, p = await connect_via_pool(host, port, session, att)
@@ -113,7 +126,7 @@ async def handle_http(first, cr, cw, require_auth=False, lease=None):
             refused = isinstance(e, LeaseRefused)
             stats["requests_denied" if refused else "requests_fail"] += 1
             if refused and name is not None:
-                stats["lease_port_refused"] += lease is not None
+                stats["lease_port_refused"] += lease_port is not None
                 e = f"lease {name} has no exit"
             http_reply(cw, "502 Bad Gateway", f"proxy-pool: {e}")
             return
@@ -208,14 +221,20 @@ async def socks5_negotiate(cr, cw, require_auth=False):
     return host, port, session, asked
 
 
-async def handle_socks5(cr, cw, require_auth=False, lease=None):
+async def handle_socks5(cr, cw, require_auth=False, lease_port=None):
     async with asyncio.timeout(HANDSHAKE_TIMEOUT):
         request = await socks5_negotiate(cr, cw, require_auth)
     if request is None:
         return
     host, port, session, asked = request
     note_host(host)
-    name = asked if lease is None else lease  # on a lease port the login does not count
+    name = asked
+    if lease_port is not None:  # on a lease port the login does not count
+        name = port_holder(lease_port)
+        if name is None:
+            refuse_free_port()
+            cw.write(b"\x05\x01\x00\x01" + bytes(6))  # general failure
+            return
     session, att = bind(session, name)
     try:
         ur, uw, p = await connect_via_pool(host, port, session, att)
@@ -224,7 +243,7 @@ async def handle_socks5(cr, cw, require_auth=False, lease=None):
         stats["requests_denied" if refused else "requests_fail"] += 1
         code = 4  # host unreachable
         if refused and name is not None:
-            stats["lease_port_refused"] += lease is not None
+            stats["lease_port_refused"] += lease_port is not None
             code = 1  # general failure
         cw.write(bytes([5, code, 0, 1]) + bytes(6))
         return
@@ -237,7 +256,7 @@ async def handle_socks5(cr, cw, require_auth=False, lease=None):
         close(uw)
 
 
-async def handle_client(cr, cw, require_auth=False, lease=None):
+async def handle_client(cr, cw, require_auth=False, lease_port=None):
     if stats["active_conns"] >= MAX_CONNS:
         close(cw)
         return
@@ -245,9 +264,9 @@ async def handle_client(cr, cw, require_auth=False, lease=None):
     try:
         first = await asyncio.wait_for(cr.read(1), HANDSHAKE_TIMEOUT)
         if first == b"\x05":
-            await handle_socks5(cr, cw, require_auth, lease)
+            await handle_socks5(cr, cw, require_auth, lease_port)
         elif first.isalpha():  # HTTP method; close anything else (SOCKS4, direct TLS, garbage)
-            await handle_http(first, cr, cw, require_auth, lease)
+            await handle_http(first, cr, cw, require_auth, lease_port)
         try:
             await cw.drain()
         except Exception:
@@ -264,10 +283,10 @@ async def handle_client_auth(cr, cw):
     await handle_client(cr, cw, require_auth=True)
 
 
-def lease_handler(name):
-    """The handle_client of a port of LEASE_PORTS: no login, everything goes through the exit of the lease `name`."""
+def lease_handler(port):
+    """The handle_client of a lease port: no login, everything goes through the exit of the lease that holds it."""
 
     async def handle(cr, cw):
-        await handle_client(cr, cw, lease=name)
+        await handle_client(cr, cw, lease_port=port)
 
     return handle

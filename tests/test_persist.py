@@ -27,6 +27,7 @@ def restart(path):
     state.reserve.clear()
     state.banned.clear()
     state.leases.clear()
+    state.port_leases.clear()
     state.probe_times.clear()
     assert persist.load(path)
 
@@ -162,11 +163,20 @@ def _damaged(data, change):
         data = []
     elif change == "twice":
         data["leases"] *= 2
+    elif change == "half a port":
+        del data["leases"][0]["port"]
+    elif change == "lease port type":
+        data["leases"][0].update(wants_port=True, port="8090")
+    elif change == "wants_port type":
+        data["leases"][0]["wants_port"] = 1
+    elif change == "port not asked for":
+        data["leases"][0]["port"] = 8090
     return json.dumps(data)
 
 
 @pytest.mark.parametrize("change", ["junk", "nan", "version", "extra top", "extra lease field", "missing proxy field",
-                                    "port", "probe_url", "state", "not an object", "twice"])
+                                    "port", "probe_url", "state", "not an object", "twice",
+                                    "half a port", "lease port type", "wants_port type", "port not asked for"])
 def test_damaged_file_starts_empty(path, probe, old_proxy, capsys, change):  # noqa: F811
     old_proxy()
     put()
@@ -497,3 +507,58 @@ def test_a_signal_saves_and_exits(tmp_path, signum):
         process.kill()
     assert process.returncode == 0, output
     assert json.loads(saved.read_text())["version"] == 1
+
+
+def two_port_leases(monkeypatch, old_proxy):  # noqa: F811
+    """"a" has given up 8090, so that "b" holds 8091, not the lowest of the range."""
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8090, 8091))
+    old_proxy()
+    put("a", port=True)
+    put("b", port=True)
+    put("a")
+
+
+def test_a_lease_keeps_its_port_over_a_restart(path, probe, old_proxy, monkeypatch):  # noqa: F811
+    two_port_leases(monkeypatch, old_proxy)
+    restart(path)
+
+    assert (lease("b").port, lease("b").wants_port) == (8091, True)
+    assert (lease("a").port, lease("a").wants_port) == (None, False)
+    assert state.port_leases == {8091: "b"} and leases.port_holder(8091) == "b"
+
+
+@pytest.mark.parametrize("new_range, port", [((9000, 9001), 9000), ((), None)], ids=["moved", "off"])
+def test_a_port_outside_the_new_range_is_replaced(path, probe, old_proxy, monkeypatch, new_range, port):  # noqa: F811
+    two_port_leases(monkeypatch, old_proxy)
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", new_range)
+    restart(path)
+
+    assert (lease("b").port, lease("b").wants_port) == (port, True)
+    assert state.port_leases == ({port: "b"} if port else {})
+
+
+def test_a_new_number_never_takes_a_saved_one(path, probe, old_proxy, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8090, 8091))
+    old_proxy()
+    put("outside", port=True)  # 8090, gone from the new range
+    put("inside", port=True)  # 8091, the lowest of the new one
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8091, 8092))
+    restart(path)
+
+    assert state.port_leases == {8091: "inside", 8092: "outside"}
+
+
+def test_a_file_without_lease_ports_loads(path, probe, old_proxy, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(leases, "LEASE_PORT_RANGE", (8090,))
+    old_proxy()
+    put()
+    persist.save(path)
+    with open(path) as f:
+        data = json.load(f)
+    del data["leases"][0]["port"], data["leases"][0]["wants_port"]
+    with open(path, "w") as f:
+        json.dump(data, f)
+    state.leases.clear()
+
+    assert persist.load(path)
+    assert (lease().port, lease().wants_port) == (None, False) and state.port_leases == {}

@@ -1,6 +1,6 @@
 import pytest
 
-from proxy_pool.config import env, parse_lease_ports
+from proxy_pool.config import env, parse_port_range
 from proxy_pool.sources import parse
 
 # parse() keeps only globally routable addresses, so the documentation ranges cannot be used as accepted examples.
@@ -84,28 +84,32 @@ def test_env_rejects_a_value_of_the_wrong_type(monkeypatch):
 
 
 @pytest.mark.parametrize("text, ports", [
-    ("", {}),
-    ("8090=job1", {8090: "job1"}),
-    (" 8090 = job1 , 65535=a.b_c-d, ", {8090: "job1", 65535: "a.b_c-d"}),
-    ("8090=job1,8091=job1", {8090: "job1", 8091: "job1"}),
+    ("", ()),
+    ("  ", ()),
+    ("8090", (8090,)),
+    ("8090-8092", (8090, 8091, 8092)),
+    (" 8090 - 8090 ", (8090,)),
+    ("65535", (65535,)),
+    ("1-1000", tuple(range(1, 1001))),
 ])
-def test_parse_lease_ports(text, ports):
-    assert parse_lease_ports(text) == ports
+def test_parse_port_range(text, ports):
+    assert parse_port_range(text) == ports
 
 
 @pytest.mark.parametrize("text, message", [
-    ("job1", "expected port=lease"),
-    ("=job1", "port from 1 to 65535"),
-    ("0=job1", "port from 1 to 65535"),
-    ("65536=job1", "port from 1 to 65535"),
-    ("-1=job1", "port from 1 to 65535"),
-    ("80a=job1", "port from 1 to 65535"),
-    ("8090=", "lease name"),
-    ("8090=a b", "lease name"),
-    ("8090=job=1", "lease name"),
-    ("8090=" + "a" * 65, "lease name"),
-    ("8090=job1,8090=job2", "port 8090 is listed twice"),
+    ("a", "expected a port or a range"),
+    ("-1", "expected a port or a range"),
+    ("8090-", "expected a port or a range"),
+    ("8090-8091-8092", "expected a port or a range"),
+    ("8090,8091", "expected a port or a range"),
+    ("8090=job1", "expected a port or a range"),
+    ("123456", "expected a port or a range"),
+    ("0", "from 1 to 65535"),
+    ("0-5", "from 1 to 65535"),
+    ("65535-65536", "from 1 to 65535"),
+    ("8091-8090", "the first port is above the last one"),
+    ("1-1001", "at most 1000 ports"),
 ])
-def test_parse_lease_ports_rejects(text, message):
-    with pytest.raises(SystemExit, match=f"LEASE_PORTS: .*{message}"):
-        parse_lease_ports(text)
+def test_parse_port_range_rejects(text, message):
+    with pytest.raises(SystemExit, match=f"LEASE_PORT_RANGE: .*{message}"):
+        parse_port_range(text)

@@ -97,7 +97,7 @@ If a [lease](#session-leases) has the same name as the session, the lease decide
 
 ### Browsers (port with 407)
 
-Browsers such as Chrome (and FlareSolverr, which drives it) send the proxy login only after the proxy answers `407 Proxy Authentication Required`. The main port accepts clients without a login, so it never asks, and the browser's requests end up without a session. Set `AUTH_PORT` to open a second port that requires one:
+Browsers such as Chrome send the proxy login only after the proxy answers `407 Proxy Authentication Required`. The main port accepts clients without a login, so it never asks, and the browser's requests end up without a session. Set `AUTH_PORT` to open a second port that requires one:
 
 ```bash
 docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:8082:8082 -p 127.0.0.1:9100:9100 \
@@ -112,15 +112,8 @@ Chrome takes only the address on the command line. Give the login when it prompt
 chromium --proxy-server=http://pool:8082
 ```
 
-FlareSolverr takes the login with the proxy, in `sessions.create` or `request.get`:
-
-```bash
-curl http://localhost:8191/v1 -H 'Content-Type: application/json' -d '{
-  "cmd": "request.get",
-  "url": "https://example.com/",
-  "proxy": {"url": "http://pool:8082", "username": "job1", "password": "egress=203.0.113.7"}
-}'
-```
+> [!IMPORTANT]
+> A headless browser has nobody to answer a prompt. Where the login is set some other way, typically by an extension (FlareSolverr does this for a proxy with a login), it may silently fail to apply, and the browser then connects directly, from your own address. Give such a browser a [lease port](#lease-ports-no-login), which asks for no login.
 
 On this port:
 
@@ -129,27 +122,42 @@ On this port:
 
 The login only names a session: any username is accepted. It is not access control, so keep this port as private as the main one.
 
-### Ports bound to a lease (no login)
+### Lease ports (no login)
 
-Some clients cannot authenticate to a proxy at all. A headless browser is the usual case: the login is set by an extension that may silently fail to apply, and then the browser does not use the proxy. For them, `LEASE_PORTS` opens ports that ask for no login and are bound to one [lease](#session-leases) each, as a comma-separated list of `port=lease`:
+Some clients cannot authenticate to a proxy at all; a headless browser is the usual case. For them the pool can hand a [lease](#session-leases) a port of its own that asks for no login. Set `LEASE_PORT_RANGE` to the ports it may hand out, `8090-8099` or a single `8090`, and ask for one with `"port": true` when you `PUT` the lease:
 
 ```bash
-docker run -p 127.0.0.1:8090:8090 -p 127.0.0.1:8081:8081 -p 127.0.0.1:9100:9100 \
-  -e API_PORT=8081 -e API_TOKEN=change-me -e LEASE_PORTS=8090=job1 ghcr.io/zxibizz/proxy-pool
+docker run -p 127.0.0.1:8090-8092:8090-8092 -p 127.0.0.1:8081:8081 -p 127.0.0.1:9100:9100 \
+  -e API_PORT=8081 -e API_TOKEN=change-me -e LEASE_PORT_RANGE=8090-8092 ghcr.io/zxibizz/proxy-pool
 ```
+
+```bash
+curl -X PUT http://localhost:8081/sessions/job1 -H "Authorization: Bearer change-me" \
+  -H 'Content-Type: application/json' -d '{"probe_url": "https://example.com/", "port": true}'
+```
+
+```json
+{"name": "job1", "state": "active", "exit": "203.0.113.7", "via": "proxy", "reason": "", "port": 8090}
+```
+
+(other fields of the [reply](#routes) left out). Point the client at that port of the pool:
 
 ```bash
 chromium --proxy-server=http://pool:8090
 ```
 
 > [!WARNING]
-> A lease port has no authentication: whoever can reach it uses the lease's exit, and so looks like your client to the site. Open it only to the clients meant to use it, for example with a network policy or a firewall rule.
+> A lease port has no authentication: whoever can reach it uses the lease's exit, and so looks like your client to the site. Every port of the range is such a door, whichever lease holds it at the moment. Open the range only to the clients meant to use it, for example with a network policy or a firewall rule.
 
-- It speaks HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
+- The lease keeps its port for as long as it lives: every later `PUT` with `"port": true` answers with the same number. It gives the port up on `DELETE`, on expiry, or on a `PUT` without `"port": true`, and the number may then go to another lease. Always take it from the reply.
+- `port` is `null` when the lease did not ask for one, when `LEASE_PORT_RANGE` is empty, or when every port is taken; in the last case `reason` says `no free lease port`. The lease itself works as usual, and a later `PUT` gets a port once one is free.
+- All ports of the range listen from the start (at most 1000; each takes a socket per address family). They speak HTTP `CONNECT` and SOCKS5, like the main port. A login the client sends anyway is ignored.
 - Every connection goes where the [login `<lease>:lease`](#send-traffic-through-a-lease) would take it on the main port: through the current exit of the lease, so after the exit changes, new connections use the new one.
-- Without an `active` lease, or while its exit is out of rotation or has changed its address, the connection is refused (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. Either way no other proxy is tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
-- The port does not create the lease: `PUT` it through the API first. Traffic does not extend its `ttl`, so your program has to `GET` it regularly. Without [`STATE_FILE`](#persistence) leases live in memory: `PUT` it again after a restart of the pool.
+- A port that no lease holds refuses the connection (`502` `proxy-pool: lease port 8090 has no lease`, SOCKS5 `0x01`). So does the port of a lease that is not `active`, or whose exit is out of rotation or has changed its address (`502` `proxy-pool: lease <name> has no exit`, SOCKS5 `0x01`). If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. In no case is another proxy tried: unlike `egress=` on the main port, a lease port never falls back to another proxy with the same exit IP.
+- Traffic does not extend the `ttl` of the lease, so your program has to `GET` it regularly. With [`STATE_FILE`](#persistence) a lease keeps its port across a restart if the number is still in the range; without it, `PUT` the lease again and read the port anew.
 - The client must not go around the proxy on an error. Where a leak of your own address matters, also block its direct route to the internet.
+
+`LEASE_PORTS`, which bound ports to lease names in the configuration, has been removed: the pool refuses to start while it is set.
 
 ### Refusals
 
@@ -160,7 +168,7 @@ chromium --proxy-server=http://pool:8090
 | Malformed host name | `400` | `0x01` |
 | No proxy could open the tunnel, or no proxy has the pinned exit IP | `502` | `0x04` |
 | Any other login with the lease's name, and its [lease](#session-leases) has no usable exit | `502` | `0x04` |
-| Password `lease` or a [lease port](#ports-bound-to-a-lease-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
+| Password `lease` or a [lease port](#lease-ports-no-login): there is no lease, or it has no usable exit | `502` | `0x01` |
 | SOCKS5 command other than `CONNECT` | | `0x07` |
 
 ## Session leases
@@ -219,7 +227,8 @@ The `PUT` body is a JSON object; only `probe_url` is required, and unknown field
   "min_switch_seconds": 1800,
   "max_switches_per_day": 4,
   "on_loss": "refuse",
-  "ttl": 3600
+  "ttl": 3600,
+  "port": false
 }
 ```
 
@@ -233,6 +242,7 @@ The `PUT` body is a JSON object; only `probe_url` is required, and unknown field
 | `max_switches_per_day` | `4` | Changes of exit allowed within 24 hours (0 to 1000) |
 | `on_loss` | `refuse` | What to do when the exit is lost: `refuse` or `switch` |
 | `ttl` | `LEASE_TTL` | Seconds the lease lives without a `PUT` or `GET` (60 to `LEASE_TTL_MAX`). Traffic does not extend it |
+| `port` | `false` | `true`: hand the lease a [port that needs no login](#lease-ports-no-login) |
 
 A `PUT` replaces all the settings: an omitted field goes back to its default. An exit is selected when the lease is new, has no active exit, or `probe_url` has changed; otherwise the `PUT` only saves the settings and restarts the TTL. A selection waits for probes, so give the request a timeout of 30 seconds or more.
 
@@ -251,7 +261,8 @@ The reply describes the lease:
   "since": 1760000000.0,
   "switches_today": 0,
   "expires": 1760003600.0,
-  "reason": ""
+  "reason": "",
+  "port": null
 }
 ```
 
@@ -269,6 +280,7 @@ The reply describes the lease:
 | `switches_today` | Changes of exit in the last 24 hours |
 | `expires` | Unix time the lease expires |
 | `reason` | Why the lease is in this state, why it switched or why it did not; may be empty |
+| `port` | The [lease port](#lease-ports-no-login) of this lease, `null` without one |
 
 A `200` does not mean there is an exit: check `state`. A new pool has no proxy older than `LEASE_MIN_AGE` (30 minutes), so until then only an upstream or a proxy with the `prefer_egress` address can be selected.
 
@@ -295,7 +307,7 @@ The lease name is the proxy username. Use the word `lease` as the password:
 curl -x http://job1:lease@localhost:8080 https://example.com/
 ```
 
-This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#ports-bound-to-a-lease-no-login).
+This is the recommended way. Your client does not need to know the exit IP, and the rule is strict: the request uses the exit of the lease or is refused (`502` `proxy-pool: lease job1 has no exit`, SOCKS5 `0x01`). There is no exit without an `active` lease, or while its exit is out of rotation or has changed its address. No other proxy is tried, not even one with the same exit IP. If the exit is fine by that account but fails to connect, the request fails with the usual `502` / `0x04`. The word is matched exactly: with another case or extra spaces it is an ordinary password, and the request is treated as described below, not by this strict rule. So when requests are refused, `GET` the lease and `PUT` it again if it is gone or `lost`. After the exit changes, new connections use the new one. It works with HTTP and SOCKS5, on the main port and on `AUTH_PORT`, exactly like a [lease port](#lease-ports-no-login).
 
 If your client needs one particular address, put the lease's `exit` into the password instead:
 
@@ -336,7 +348,7 @@ By default everything lives in memory: after a restart the pool is collected ane
 |---|---|
 | Pooled proxies with their latency, reliability, exit IP and age | Counters of consecutive failures |
 | Certificate bans | The API token |
-| Leases: settings (including `probe_url`), exit, state, `generation`, history of switches, expiry | Sticky sessions, client domains, statistics, the reserve (except proxies that are a lease's exit) |
+| Leases: settings (including `probe_url`), exit, state, `generation`, history of switches, expiry, [lease port](#lease-ports-no-login) | Sticky sessions, client domains, statistics, the reserve (except proxies that are a lease's exit) |
 
 Nothing restored is trusted as it is:
 
@@ -388,7 +400,7 @@ Everything is set through environment variables. Durations are in seconds.
 |---|---|---|
 | `LISTEN_PORT` | `8080` | Proxy port (HTTP `CONNECT` and SOCKS5) |
 | `AUTH_PORT` | `0` | A second proxy port that [requires a login](#browsers-port-with-407), for browsers. `0`: off |
-| `LEASE_PORTS` | empty | Proxy ports without a login, each [bound to a lease](#ports-bound-to-a-lease-no-login): `port=lease,port=lease`. Empty: off |
+| `LEASE_PORT_RANGE` | empty | Proxy ports without a login, [handed to leases that ask](#lease-ports-no-login): `8090-8099` or `8090`, at most 1000. Empty: off. The old `LEASE_PORTS` setting stops the start with an error |
 | `METRICS_PORT` | `9100` | Status page, JSON, metrics and health endpoints |
 | `ALLOWED_PORTS` | `443` | Comma-separated destination ports. Meant for TLS: the client must speak first, and its first message may be replayed through another proxy |
 | `PROXY_ADDRESS` | empty | `host:port` that clients use, shown in the examples on the status page |
@@ -504,8 +516,8 @@ Served on `METRICS_PORT`:
 | Endpoint | Returns |
 |---|---|
 | `GET /` | Status page: pool size, exit IPs, latency, traffic, proxy table, test button |
-| `GET /status` | The same as JSON, including every live proxy with its score, every lease and the lease ports |
-| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_`, including lease states, generations and lease port refusals |
+| `GET /status` | The same as JSON, including every live proxy with its score, every lease with its port, and how many lease ports are used and free |
+| `GET /metrics` | Prometheus metrics, prefixed `proxy_pool_`, including lease states, generations, lease ports and their refusals |
 | `GET /healthz` | `200` while the event loop is alive |
 | `GET /readyz` | `200` once at least `READY_MIN` proxies are alive, otherwise `503` |
 | `POST /test` | One request through the pool: proxy used, exit IP, seconds, attempts |
@@ -555,7 +567,7 @@ The proxies are strangers' machines. Treat every one of them as hostile.
 - **HTTPS only.** By default only port 443 is tunneled. A proxy sees the destination and SNI, not the content.
 - **Never send logins, cookies, tokens or API keys** through the pool.
 - **Always verify certificates.** No `curl -k`, no `verify=False`. The pool's forger detection reduces the risk, it does not remove it.
-- **Keep the ports private.** The proxy and status ports have no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool and the leases. A [lease port](#ports-bound-to-a-lease-no-login) gives anyone who reaches it the exit of its lease. Only the [lease API](#session-leases) asks for a token, and it has no TLS.
+- **Keep the ports private.** The proxy and status ports have no authentication: anyone who reaches the proxy port can use it, and the status port exposes the pool and the leases. A [lease port](#lease-ports-no-login) gives anyone who reaches it the exit of its lease. Only the [lease API](#session-leases) asks for a token, and it has no TLS.
 - **Connections are limited** on every port: `MAX_CONNS`, `METRICS_MAX_CONNECTIONS`, `API_MAX_CONNECTIONS`.
 - **Run it locked down:** read-only filesystem and a non-root user (the image runs as UID 65534).
 - **Hide your address** with `UPSTREAMS` if the proxies must not see it.
