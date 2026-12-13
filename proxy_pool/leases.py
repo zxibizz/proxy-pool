@@ -1,6 +1,7 @@
-"""Leases: managed sticky sessions. A client names its target (probe_url); the pool picks an exit that reaches it and
-keeps that exit until it is lost, until the client reports it slow, or until a new target of the client is out of its
-reach. Exits change rarely on purpose: the target may tie an account to the IP address it sees."""
+"""Leases: managed sticky sessions. A client may name its target (probe_url, otherwise CHECK_URL stands in); the pool picks
+an exit that reaches it and keeps that exit until it is lost, until the client reports it slow, or until a new target
+of the client is out of its reach. Exits change rarely on purpose: the target may tie an account to the IP address it
+sees."""
 
 import asyncio
 import math
@@ -11,7 +12,7 @@ from . import probe as probe_mod
 from . import upstream as upstream_mod
 from .checker import is_banned
 from .config import (
-    CHECK_TIMEOUT, LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
+    CHECK_TIMEOUT, CHECK_URL, LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
     LEASE_MIN_SELECT_INTERVAL, LEASE_PORT_RANGE, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX,
     MAX_SESSIONS, NAME_RE, RECHECK_SECONDS,
 )
@@ -37,7 +38,7 @@ class SessionLimit(ValueError):
 @dataclass(eq=False)
 class Lease:
     name: str
-    probe_url: str
+    probe_url: str = ""  # empty: CHECK_URL is probed
     prefer_egress: str = ""
     upstreams: list = field(default_factory=list)  # upstreams allowed as exits, by name or host:port
     prefer_upstream_margin: float = 0.0  # an upstream wins if its probe is at most this much slower than the best proxy
@@ -93,10 +94,11 @@ def parse_params(params):
     unknown = sorted(str(k) for k in params if k not in known)
     if unknown:
         raise ValueError(f"unknown parameters: {', '.join(unknown)}")
-    probe_url = params.get("probe_url")
-    if not isinstance(probe_url, str) or not probe_url:
-        raise ValueError("probe_url is required")
-    probe_mod.validate_probe_url(probe_url)
+    probe_url = params.get("probe_url", "")
+    if not isinstance(probe_url, str):
+        raise ValueError("probe_url must be a string")
+    if probe_url:
+        probe_mod.validate_probe_url(probe_url)
     prefer_egress = params.get("prefer_egress")
     if prefer_egress is None:
         prefer_egress = ""
@@ -275,8 +277,8 @@ def _grant(wanted):
 
 
 async def _probe(target, url):
-    """The probe result, or None if the probe raised or did not answer in time."""
-    task = asyncio.create_task(probe_mod.probe(target, url, LEASE_PROBE_TIMEOUT))
+    """The probe result, or None if the probe raised or did not answer in time. An empty url stands for CHECK_URL."""
+    task = asyncio.create_task(probe_mod.probe(target, url or CHECK_URL, LEASE_PROBE_TIMEOUT))
     background.add(task)
     task.add_done_callback(_probe_done)
     # Stop waiting, but never cancel: after its own timeout the probe may still be confirming a certificate
@@ -599,7 +601,7 @@ async def _verify(lease):
             return
         target = lease.target
         seen = (target.egress, getattr(target, "egress_flip", 0.0))
-        result = await _probe(target, lease.selected_url or lease.probe_url)
+        result = await _probe(target, lease.selected_url)
         if leases.get(lease.name) is not lease:
             return
         why = _unconfirmed(lease)  # the pool may have changed during the probe

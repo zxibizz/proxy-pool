@@ -19,11 +19,13 @@ class Probe:
     def __init__(self):
         self.answers = {}
         self.calls = []
+        self.urls = []
         self.during = None
         self.gate = None
 
     async def __call__(self, target, url, timeout):
         self.calls.append(target)
+        self.urls.append((target, url))
         if self.during:
             self.during(target)
         if self.gate:
@@ -848,6 +850,42 @@ def test_default_params(probe):
 def test_bad_params(probe, params):
     with pytest.raises(ValueError):
         leases.parse_params({"probe_url": URL, **params})
+
+
+@pytest.mark.parametrize("params", [{}, {"probe_url": ""}])
+def test_without_probe_url_the_exit_is_probed_against_check_url(probe, clock, old_proxy, monkeypatch, params):
+    monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
+    a = old_proxy()
+    view = asyncio.run(leases.put("s", params))
+    assert view["state"] == "active" and state.leases["s"].probe_url == ""
+    assert probe.urls == [(a, "https://check.example/trace")]
+    monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/other")  # read when probing, not kept in the lease
+    recheck()
+    assert probe.urls[-1] == (a, "https://check.example/other")
+
+
+def test_probe_url_can_be_set_and_dropped(probe, clock, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
+    a = old_proxy()
+    asyncio.run(leases.put("s", {}))
+    for url, probed in ((URL, URL), ("", "https://check.example/trace")):
+        clock.now += 60
+        probe.urls.clear()
+        view = asyncio.run(leases.put("s", {"probe_url": url}))
+        assert state.leases["s"].probe_url == url and view["generation"] == 1
+        assert probe.urls == [(a, probed)]
+
+
+def test_recheck_uses_check_url_while_a_new_probe_url_is_out_of_reach(probe, clock, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
+    a = old_proxy()
+    asyncio.run(leases.put("s", {}))
+    probe.answers[a, URL] = None
+    clock.now += 60
+    assert put()["reason"] == leases.NO_EXIT
+    probe.urls.clear()
+    recheck()
+    assert probe.urls == [(a, "https://check.example/trace")]
 
 
 def test_params_must_be_an_object(probe):

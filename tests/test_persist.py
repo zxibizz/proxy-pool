@@ -67,6 +67,19 @@ def test_round_trip(path, probe, old_proxy):  # noqa: F811
     assert state.stats["restoring"] == 1
 
 
+def test_round_trip_without_probe_url(path, probe, old_proxy, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(leases, "CHECK_URL", "https://check.example/trace")
+    p = old_proxy()
+    asyncio.run(leases.put("s", {}))
+    restart(path)
+    assert (lease().probe_url, lease().selected_url, lease().state) == ("", "", "verifying")
+    probe.urls.clear()
+    checked(p)
+    recheck()
+    assert lease().state == "active"
+    assert probe.urls == [(state.pool[p.key], "https://check.example/trace")]
+
+
 def test_file_is_private_and_replaced_atomically(path, tmp_path, make_proxy, monkeypatch, capsys):
     make_proxy()
     old = os.umask(0)

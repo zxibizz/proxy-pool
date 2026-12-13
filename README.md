@@ -180,7 +180,14 @@ curl -X POST "$api/sessions/job1/slow" -H "$auth"
 curl -X DELETE "$api/sessions/job1" -H "$auth"
 ```
 
-The `PUT` body is a JSON object; only `probe_url` is required, and unknown fields are refused. Here it is with the defaults written out:
+The `PUT` body is a JSON object; every field is optional, and unknown fields are refused. Without `probe_url` the lease is a sticky session with settings, tied to no target site:
+
+```sh
+curl -X PUT "$api/sessions/job2" -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"ttl": 7200, "on_loss": "switch"}'
+```
+
+Here is a body with a target and the other defaults written out:
 
 ```json
 {
@@ -198,7 +205,7 @@ The `PUT` body is a JSON object; only `probe_url` is required, and unknown field
 
 | Field | Default | Meaning |
 |---|---|---|
-| `probe_url` | required | The target that an exit must reach, see [Probes](#probes) |
+| `probe_url` | empty | Optional. The target that an exit must reach; empty: the exit is probed against `CHECK_URL`, see [Probes](#probes) |
 | `prefer_egress` | empty | Exit IP to take if it passes the probe, for example the one used before a restart |
 | `upstreams` | `[]` | [Upstreams](#upstreams-vpn), by name or `host:port` from `UPSTREAMS`, that may themselves be the exit. Proxies are always candidates |
 | `prefer_upstream_margin` | `0.0` | An upstream beats the fastest proxy if its probe is at most this many seconds slower (0 to 60) |
@@ -292,7 +299,7 @@ Leases live in memory and do not survive a restart, unless [`STATE_FILE`](#persi
 
 ### Probes
 
-A probe is an anonymous `GET` of `probe_url` through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
+A probe is an anonymous `GET` of `probe_url` (of `CHECK_URL` if it is empty, which then has to meet the rules for `probe_url` below) through a candidate: no cookies, no credentials of yours. A `2xx` or `3xx` reply within `LEASE_PROBE_TIMEOUT` passes; redirects are not followed and the body is not read. Probes do not change a proxy's score or reliability, so they do not affect rotation. The one exception: a proxy that forges a certificate is banned, as in a health check. All leases together make at most `LEASE_MAX_PROBES_PER_MINUTE` probes: beyond that a probe is skipped, not failed, a selection tries the previous exit and `prefer_egress` first, and if it can probe nothing, `reason` says `probe budget exhausted`.
 
 `probe_url` must be an `https` URL on port 443, without credentials, at most 2048 characters, with a host name: IP addresses, single-label names and `.localhost`, `.local`, `.internal`, `.lan` and `.home.arpa` are refused. A public name that resolves to a private address is not detected, one more reason to give the token only to an administrator.
 
