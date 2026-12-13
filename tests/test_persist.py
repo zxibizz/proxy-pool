@@ -562,6 +562,29 @@ def test_upstream_down_after_the_start(path, probe, make_upstream):  # noqa: F81
     assert lease().state == "lost"
 
 
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+def test_a_restored_upstream_no_longer_allowed_is_not_verified(path, probe, old_proxy, make_upstream,  # noqa: F811
+                                                               clock, on_loss):  # noqa: F811
+    p, u = old_proxy(), make_upstream()
+    u.gen = 1
+    probe.answers = {p: 2.0}
+    put(upstreams=["vpn-a"], on_loss=on_loss)
+    assert lease().target is u
+    lease().upstreams = []
+    clock.now += 100
+    restart(path)
+    probe.calls.clear()
+    assert leases.route("s") == ("refuse", None)
+    checked(state.pool[p.key])
+    recheck()
+    assert u not in probe.calls
+    if on_loss == "refuse":
+        assert (lease().state, lease().target) == ("lost", None)
+        assert leases.route("s") == ("refuse", None)
+    else:
+        assert leases.route("s") == ("proxy", state.pool[p.key]) and lease().generation == 2
+
+
 def test_lease_loop_verifies_without_waiting_for_a_round(path, probe, old_proxy):  # noqa: F811
     p = old_proxy()
     put()

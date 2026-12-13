@@ -332,6 +332,7 @@ Exits change rarely on purpose. Exits are told apart by IP address: another prox
 - **`on_loss`.** A lost lease refuses traffic. With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
 - **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so.
 - **New `probe_url`.** The current exit is kept if it reaches every URL of the new value. If no exit does, the old one stays and `reason` says so.
+- **New `upstreams`.** An exit through an upstream no longer listed is dropped and a new one selected. It carries no more traffic, even while the selection has to wait for the limits below.
 - **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
 
 Leases live in memory and do not survive a restart, unless [`STATE_FILE`](#persistence) is set.

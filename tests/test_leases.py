@@ -702,6 +702,73 @@ def test_loss_of_upstream(probe, clock, old_proxy, make_upstream, on_loss):
         assert leases.route("s") == ("proxy", p) and leases.get("s")["generation"] == 2
 
 
+def on_upstream(old_proxy, make_upstream, probe, **params):
+    """A lease that left by the upstream although a proxy passes too: (the proxy, the upstream)."""
+    p, u = old_proxy(), make_upstream()
+    probe.answers = {p: 2.0}
+    put(upstreams=["vpn-a"], **params)
+    assert leases.route("s") == ("upstream", u)
+    probe.calls.clear()
+    return p, u
+
+
+def test_put_without_the_upstream_of_the_exit_selects_again(probe, clock, old_proxy, make_upstream):
+    p, u = on_upstream(old_proxy, make_upstream, probe)
+    clock.now += 100
+    view = put(upstreams=[])
+    assert (view["state"], view["via"], view["exit"], view["generation"]) == ("active", "proxy", p.egress, 2)
+    assert view["switches_today"] == 1 and probe.calls == [p]
+    assert leases.route("s") == ("proxy", p)
+
+
+@pytest.mark.parametrize("on_loss", ["refuse", "switch"])
+def test_a_disallowed_upstream_carries_nothing_until_the_selection(probe, clock, old_proxy, make_upstream, on_loss):
+    p, u = on_upstream(old_proxy, make_upstream, probe, on_loss=on_loss)
+    view = put(upstreams=[], on_loss=on_loss)
+    assert view["reason"].startswith("selection rate limited")
+    assert leases.route("s") == ("refuse", None) and not probe.calls
+    clock.now += 100
+    recheck()
+    assert u not in probe.calls
+    if on_loss == "switch":
+        assert leases.route("s") == ("proxy", p)
+    else:
+        assert leases.get("s")["state"] == "lost" and leases.route("s") == ("refuse", None)
+
+
+@pytest.mark.parametrize("why, state_after", [("nothing passes", "unavailable"), ("switch limit", "lost")])
+def test_a_disallowed_upstream_is_not_kept_without_another_exit(probe, clock, old_proxy, make_upstream, why,
+                                                                state_after):
+    p, u = on_upstream(old_proxy, make_upstream, probe)
+    clock.now += 100
+    params = {"upstreams": []}
+    if why == "switch limit":
+        params["max_switches_per_day"] = 0
+    else:
+        probe.answers = {p: None}
+    assert put(**params)["state"] == state_after
+    assert leases.route("s") == ("refuse", None) and u not in probe.calls
+
+
+def test_put_with_other_upstreams_keeps_a_proxy_exit(probe, clock, old_proxy, make_upstream):
+    p = old_proxy()
+    make_upstream()
+    probe.answers = {p: 0.1}
+    put(upstreams=["vpn-a"])
+    clock.now += 100
+    probe.calls.clear()
+    view = put(upstreams=[])
+    assert (view["generation"], probe.calls, leases.route("s")) == (1, [], ("proxy", p))
+
+
+@pytest.mark.parametrize("listed", ["vpn-a", "vpn-a.example.com:1080"])
+def test_put_naming_the_upstream_either_way_keeps_it(probe, clock, old_proxy, make_upstream, listed):
+    p, u = on_upstream(old_proxy, make_upstream, probe)
+    clock.now += 100
+    assert put(upstreams=[listed])["generation"] == 1
+    assert leases.route("s") == ("upstream", u) and not probe.calls
+
+
 def test_upstream_new_address_is_reported(probe, clock, make_upstream):
     u = make_upstream()
     put(upstreams=["vpn-a"])

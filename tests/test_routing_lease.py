@@ -79,6 +79,8 @@ def ups(monkeypatch):
 
 def lease(target=None, name="s", state_="active", **kwargs):
     kwargs.setdefault("egress", target.egress if target else "")  # as leases records it when taking an exit
+    if isinstance(target, Upstream):
+        kwargs.setdefault("upstreams", [target.spec])  # a lease exits only through an upstream it lists
     x = state.leases[name] = Lease(name=name, probe_url=["https://target.example/ping"], target=target, state=state_,
                                    expires=time.time() + 600, **kwargs)
     if x.port is not None:

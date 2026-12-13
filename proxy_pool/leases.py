@@ -25,6 +25,7 @@ DAY = 86400
 TTL_MIN = 60
 MAX_PROBE_URLS = 5
 LIMIT_REACHED = "max_switches_per_day reached"
+NOT_ALLOWED = "upstream no longer allowed"
 NO_EXIT = "no exit passed the probe"
 NO_BUDGET = "probe budget exhausted"
 NO_PORT = "no free lease port"
@@ -260,6 +261,11 @@ def _exit_id(target, result=None):
     return target.egress or (result.egress if result else "") or _label(target)
 
 
+def _allowed(lease, target):
+    """Whether the parameters of the lease let the target be its exit: `upstreams` limits upstreams, never proxies."""
+    return not isinstance(target, Upstream) or target.name in lease.upstreams or target.spec in lease.upstreams
+
+
 def _candidates(lease, avoid):
     now = time.time()
     found = {p.key: p for p in pool.values() if p.ok}
@@ -273,8 +279,7 @@ def _candidates(lease, avoid):
     # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off
     proxies.sort(key=lambda p: (p.egress != lease.exit_id,
                                 bool(lease.prefer_egress) and p.egress != lease.prefer_egress, p.score))
-    ups = [u for u in live_upstreams()
-           if (u.name in lease.upstreams or u.spec in lease.upstreams) and not avoid(u)]
+    ups = [u for u in live_upstreams() if _allowed(lease, u) and not avoid(u)]
     return proxies[:LEASE_CANDIDATES] + ups
 
 
@@ -465,7 +470,8 @@ def _reply(lease, reason=None):
 
 
 async def put(name, params):
-    """Create a lease or update it; selects an exit for a new one, a new probe_url or a lease without an exit."""
+    """Create a lease or update it; selects an exit for a new one, a new probe_url, a lease without an exit or one
+    whose exit the new parameters do not allow."""
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise ValueError("session name must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' or '-'")
     params = parse_params(params)
@@ -490,7 +496,7 @@ async def put(name, params):
                 return _reply(lease, "verifying the restored exit, retry later")
         if stats["restoring"] and lease.state != "active" and lease.exit_id is not None:
             return _reply(lease, "the restored pool is being checked, retry later")  # little to choose from yet
-        if lease.state != "active" or lease.probe_url != lease.selected_url:
+        if lease.state != "active" or lease.probe_url != lease.selected_url or not _allowed(lease, lease.target):
             left = _wait_left(lease)
             if left > 0:
                 return _reply(lease, f"selection rate limited, retry in {math.ceil(left)} s")
@@ -552,8 +558,10 @@ async def slow(name):
 
 
 def _loss(lease):
-    """Why the current exit is lost judging by the pool and upstream state, or None."""
+    """Why the current exit is lost judging by the parameters of the lease and the pool and upstream state, or None."""
     target = lease.target
+    if not _allowed(lease, target):
+        return NOT_ALLOWED
     if isinstance(target, Upstream):
         if not target.up:
             return "upstream is down"
@@ -603,6 +611,8 @@ def _unconfirmed(lease):
     target = lease.target
     if target is None:
         return "the exit was not restored"
+    if not _allowed(lease, target):
+        return NOT_ALLOWED
     if isinstance(target, Upstream):
         if not (target.up and target.gen):
             # The VPN may still be connecting: no verdict before the restored pool is checked
@@ -777,7 +787,8 @@ def route(name):
     if lease.state != "active" or lease.target is None:
         return "refuse", None
     current = _current(lease.target)
-    if current is None or _moved(lease, current) or not (isinstance(current, Upstream) or _usable(current)):
+    usable = current is not None and (isinstance(current, Upstream) or _usable(current))
+    if not usable or not _allowed(lease, current) or _moved(lease, current):
         if time.time() - lease.kicked_at >= LEASE_MIN_SELECT_INTERVAL:  # not on every refused request
             lease.kicked_at = time.time()
             kick(lease)
