@@ -165,3 +165,6 @@ async def dial(p, host, port, timeout, connect_timeout=None, u=None):
     except ValueError as e:
         close(writer)
         raise Dead(f"{e.__class__.__name__}: {e}")
+    except BaseException:  # cancelled, e.g. another dial of the same request won
+        close(writer)
+        raise

@@ -381,7 +381,7 @@ The [Compose file](examples/docker-compose.yml) and the [Kubernetes manifest](ex
 2. **Check.** Each proxy must open a tunnel to `CHECK_URL`, complete a certificate-verified TLS handshake, return the expected response within `MAX_LATENCY`, and pass a second handshake with a random domain from `TLS_CHECK_HOSTS`. Survivors join at once. The pool is rechecked every `RECHECK_SECONDS`; a proxy that fails a check leaves rotation, and after `RECHECK_DROP` failures in a row it is removed.
 3. **Score.** Lower is better: time to the server's first reply in checks, plus any extra delay seen on real requests (relative to what is normal for that site), divided by reliability.
 4. **Select.** Many listed addresses share an exit IP, so the best proxy of each exit IP is ranked, and one is picked at random from the top third (at least 10). Diversity of addresses matters more than raw speed.
-5. **Fail over.** Up to `DIAL_ATTEMPTS` proxies per request. If the tunnel opens but the server does not answer the TLS `ClientHello` in time, the same `ClientHello` is replayed through another proxy. Once data flows both ways, nothing is retried.
+5. **Fail over.** Up to `DIAL_ATTEMPTS` proxies per request: a failed one is replaced by the next. Many free proxies just stay silent, so a request without a session does not wait for them: if the tunnel is not open after `HEDGE_DELAY`, another proxy is tried in parallel (at most two at once), the first tunnel to open wins and the other attempt is cancelled without counting against its proxy. Sticky sessions and leases dial one at a time, so that a slow dial does not move them to another exit. If the tunnel opens but the server does not answer the TLS `ClientHello` in time, the same `ClientHello` is replayed through another proxy. Once data flows both ways, nothing is retried.
 6. **Stick.** A sticky session stays on its proxy.
 7. **Keep a reserve.** Good proxies that dropped out are remembered. When fewer than `RESERVE_BELOW` are alive, they are tried first.
 8. **Ban forgers.** A certificate error, during a check or after a client aborts a handshake, is verified against up to two other proxies with different exit IPs. If they see a valid certificate, the offender is banned for `MITM_BAN_SECONDS`. A site with a broken certificate bans nobody.
@@ -446,6 +446,7 @@ Removed: the password `egress=<IP>` (use a [lease](#session-leases); such a pass
 | `DIAL_TIMEOUT` | `6.0` | Time limit for one proxy to open a tunnel |
 | `FIRST_BYTE_TIMEOUT` | `10.0` | Wait for the server's first reply before trying another proxy |
 | `DIAL_ATTEMPTS` | `6` | Proxies tried per request |
+| `HEDGE_DELAY` | `1.5` | Requests without a session: a tunnel not open after this many seconds gets a parallel attempt through another proxy. From `0` (off) to `DIAL_TIMEOUT`; a smaller `DIAL_TIMEOUT` lowers the default to match |
 | `FAILS_TO_SUSPEND` | `2` | Consecutive failures on requests before a proxy leaves rotation until its next good check |
 | `HANDSHAKE_TIMEOUT` | `30.0` | Time a client has to finish the HTTP or SOCKS5 handshake |
 | `IDLE_TIMEOUT` | `300.0` | An idle tunnel direction is closed after this |

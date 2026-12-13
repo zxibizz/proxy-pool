@@ -5,7 +5,8 @@ import time
 
 from . import leases
 from .checker import norm, verify_later
-from .config import DIAL_ATTEMPTS, DIAL_TIMEOUT, FIRST_BYTE_TIMEOUT, IDLE_TIMEOUT, PICK_TOP_MIN, PICK_TOP_SHARE
+from .config import (DIAL_ATTEMPTS, DIAL_TIMEOUT, FIRST_BYTE_TIMEOUT, HEDGE_DELAY, IDLE_TIMEOUT, PICK_TOP_MIN,
+                     PICK_TOP_SHARE)
 from .dial import dial, open_upstream
 from .errors import Dead, LeaseRefused, Refused, Slow, UpstreamDown
 from .faults import note_drop, note_fault, suspend_fail
@@ -118,7 +119,9 @@ async def connect_via_pool(host, port, session, att):
         raise ConnectionError("the leased exit did not reply")
     if not att.lease_only:
         try:
-            r, w, p = await dial_through(host, port, att, lambda tried: pick(tried, session))
+            # a parallel dial may end up on another exit, which a sticky session must not do
+            r, w, p = await dial_through(host, port, att, lambda tried: pick(tried, session),
+                                         hedge=HEDGE_DELAY if session is None else 0)
         except ConnectionError:
             if not pool or not alive():
                 stats["requests_no_pool"] += 1
@@ -141,57 +144,103 @@ async def connect_via_pool(host, port, session, att):
         raise
 
 
-async def dial_through(host, port, att, choose):
-    """A tunnel through the proxy that choose(keys already tried) returns, until one opens or there is none left."""
+def close_tunnel(task):
+    """Done callback of a dial nobody waits for any more: closes the tunnel if it opened one."""
+    if not task.cancelled() and task.exception() is None:
+        close(task.result()[1])
+
+
+async def cancel_dials(tasks):
+    """Cancels the dials and waits for them to end; no tunnel of theirs stays open."""
+    for task in tasks:
+        task.cancel()
+        task.add_done_callback(close_tunnel)  # it may have opened before the cancellation reached it
+    if tasks:
+        await asyncio.wait(tasks)
+
+
+async def dial_through(host, port, att, choose, hedge=0.0):
+    """A tunnel through the proxy that choose(keys already tried) returns, until one opens or there is none left.
+    With hedge, a dial still not open after that many seconds gets a second one next to it: from then on two run at
+    once, the first tunnel to open wins and the other dial is cancelled, which is not held against its proxy."""
     tried = att.tried
     last = "no live proxies"
-    while len(tried) < DIAL_ATTEMPTS:
-        u = None
-        if UPSTREAMS:
-            u = pick_upstream(att.skip)
-            if u is None:  # no live VPN upstream, so no proxy can get through: fail right away
-                if not att.skip:  # upstream failures within this request are already counted
-                    stats["dial_upstream"] += 1
-                last = "no live upstream" if not att.skip else last
-                break
-        p = choose(tried)
-        if p is None:
-            break
-        tried.add(p.key)
-        t0 = time.monotonic()
-        downs = u.downs if u else 0
+    running = {}  # dial task -> (proxy, upstream, its downs at the start, start time, started next to another one)
+    width = 1  # dials allowed at once
+    won = None  # (reader, writer, proxy, upstream, downs, dial time, started next to another one)
+    try:
         try:
-            r, w = await dial(p, host, port, DIAL_TIMEOUT, u=u)
-        except UpstreamDown as e:  # this upstream failed to open a connection: same proxy via another one
-            stats["dial_upstream"] += 1
-            u.counts["dial_upstream"] += 1
-            att.skip.add(u)
-            tried.discard(p.key)
-            last = str(e)
-            continue
-        except Refused as e:
-            stats["dial_refused"] += 1
-            last = f"{p.key}: {e}"
-            continue
-        except Dead as e:
-            stats["dial_dead"] += 1
-            penalize(p)
-            last = f"{p.key}: {e}"
-            continue
-        except Slow as e:
-            stats["dial_slow"] += 1
-            att.suspect(p, u, downs)
-            last = f"{p.key}: {e}"
-            continue
-        stats["dial_ok"] += 1
-        if u:
-            u.counts["dial_ok"] += 1
-        att.hold(u)
-        att.downs = downs
-        att.dial_time = time.monotonic() - t0
-        p.uses += 1
-        return r, w, p
-    raise ConnectionError(last)
+            while won is None:
+                while len(running) < width and len(tried) < DIAL_ATTEMPTS:
+                    u = None
+                    if UPSTREAMS:
+                        u = pick_upstream(att.skip)
+                        if u is None:  # no live VPN upstream, so no proxy can get through: fail right away
+                            # upstream failures within this request are already counted
+                            if not running and not att.skip:
+                                stats["dial_upstream"] += 1
+                                last = "no live upstream"
+                            break
+                    p = choose(tried)
+                    if p is None:
+                        break
+                    tried.add(p.key)
+                    if running:
+                        stats["dial_hedged"] += 1
+                    task = asyncio.create_task(dial(p, host, port, DIAL_TIMEOUT, u=u))
+                    running[task] = (p, u, u.downs if u else 0, time.monotonic(), bool(running))
+                if not running:
+                    raise ConnectionError(last)
+                wait = None
+                if hedge and width == 1:
+                    [(*_, t0, _)] = running.values()
+                    wait = max(t0 + hedge - time.monotonic(), 0)
+                done, _ = await asyncio.wait(running, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+                if not done:  # the only dial is taking too long: start another one next to it
+                    width = 2
+                    continue
+                for task in [t for t in running if t in done]:  # in the order they started
+                    p, u, downs, t0, parallel = running.pop(task)
+                    try:
+                        r, w = task.result()
+                    except UpstreamDown as e:  # this upstream failed to open a connection: same proxy via another one
+                        stats["dial_upstream"] += 1
+                        u.counts["dial_upstream"] += 1
+                        att.skip.add(u)
+                        tried.discard(p.key)
+                        last = str(e)
+                    except Refused as e:
+                        stats["dial_refused"] += 1
+                        last = f"{p.key}: {e}"
+                    except Dead as e:
+                        stats["dial_dead"] += 1
+                        penalize(p)
+                        last = f"{p.key}: {e}"
+                    except Slow as e:
+                        stats["dial_slow"] += 1
+                        att.suspect(p, u, downs)
+                        last = f"{p.key}: {e}"
+                    else:
+                        if won is None:
+                            won = r, w, p, u, downs, time.monotonic() - t0, parallel
+                        else:  # opened at the same moment as the winner
+                            close(w)
+        finally:
+            await cancel_dials(running)
+    except BaseException:
+        if won:
+            close(won[1])
+        raise
+    r, w, p, u, downs, dial_time, parallel = won
+    stats["dial_ok"] += 1
+    stats["dial_hedge_won"] += parallel
+    if u:
+        u.counts["dial_ok"] += 1
+    att.hold(u)
+    att.downs = downs
+    att.dial_time = dial_time
+    p.uses += 1
+    return r, w, p
 
 
 async def dial_upstream(u, host, port, att):

@@ -73,6 +73,8 @@ def metrics_text():
         g("proxy_pool_requests_total", stats[f"requests_{r}"], f'{{result="{r}"}}', "counter")
     for r in ("ok", "dead", "slow", "refused", "upstream"):
         g("proxy_pool_dial_attempts_total", stats[f"dial_{r}"], f'{{result="{r}"}}', "counter")
+    g("proxy_pool_dial_hedged_total", stats["dial_hedged"], kind="counter")
+    g("proxy_pool_dial_hedge_won_total", stats["dial_hedge_won"], kind="counter")
     g("proxy_pool_mitm_total", stats["mitm_total"], kind="counter")
     g("proxy_pool_mitm_in_pool_total", stats["mitm_in_pool"], kind="counter")
     g("proxy_pool_mitm_banned", sum(1 for t in list(banned.values()) if t > time.time()))

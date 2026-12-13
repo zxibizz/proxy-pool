@@ -19,7 +19,8 @@ What it does:
   site on client requests, divided by reliability (checks, client request refusals and drops).
   The worse egresses are the reserve for retries.
   If connecting through a proxy fails, the next one is tried right away, up to DIAL_ATTEMPTS times; the
-  client does not notice. The same applies if the tunnel opens but the server does not answer the
+  client does not notice. Without a session, a tunnel that is not open after HEDGE_DELAY also gets a parallel
+  attempt through another proxy (at most two at once): the first tunnel wins. The same applies if the tunnel opens but the server does not answer the
   ClientHello within FIRST_BYTE_TIMEOUT: the ClientHello is resent through another proxy. A drop after the
   exchange has started is not retried, that is up to the client;
 - the password of the proxy login names the session type, the username the session. "sticky"

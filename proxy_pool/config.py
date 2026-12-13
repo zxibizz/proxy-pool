@@ -25,6 +25,11 @@ CANDIDATE_CONNECT_TIMEOUT = env("CANDIDATE_CONNECT_TIMEOUT", 0.0)
 DIAL_TIMEOUT = env("DIAL_TIMEOUT", 6.0)
 FIRST_BYTE_TIMEOUT = env("FIRST_BYTE_TIMEOUT", 10.0)
 DIAL_ATTEMPTS = env("DIAL_ATTEMPTS", 6)
+# Requests without a session: a tunnel still not open after HEDGE_DELAY seconds gets a second attempt through another
+# proxy next to it, and the first to open wins. 0: off.
+HEDGE_DELAY = env("HEDGE_DELAY", min(1.5, DIAL_TIMEOUT))
+if not 0 <= HEDGE_DELAY <= DIAL_TIMEOUT:
+    raise SystemExit(f"HEDGE_DELAY: {HEDGE_DELAY}: expected 0 to DIAL_TIMEOUT ({DIAL_TIMEOUT}) seconds")
 FAILS_TO_SUSPEND = env("FAILS_TO_SUSPEND", 2)
 IDLE_TIMEOUT = env("IDLE_TIMEOUT", 300.0)
 HANDSHAKE_TIMEOUT = env("HANDSHAKE_TIMEOUT", 30.0)
