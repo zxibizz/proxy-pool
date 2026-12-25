@@ -75,6 +75,7 @@ LEASE_CANDIDATES = env("LEASE_CANDIDATES", 8)  # proxies probed per selection, o
 LEASE_MIN_AGE = env("LEASE_MIN_AGE", 1800)  # a proxy qualifies after this many seconds in the pool
 LEASE_MIN_REL = env("LEASE_MIN_REL", 0.8)  # and with at least this reliability
 LEASE_LOSS_FAILS = env("LEASE_LOSS_FAILS", 2)  # failed probes in a row that lose the exit
+LEASE_SLOW_SECONDS = env("LEASE_SLOW_SECONDS", 21600)  # an exit reported slow is a last resort for this long; 0: off
 LEASE_TTL = env("LEASE_TTL", 3600)  # default lifetime of a lease not refreshed by its client
 LEASE_TTL_MAX = env("LEASE_TTL_MAX", 86400)
 MAX_SESSIONS = env("MAX_SESSIONS", 32)

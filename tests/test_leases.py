@@ -637,6 +637,56 @@ def test_slow_limits(probe, clock, old_proxy):
     assert target() is b
 
 
+def test_reported_exits_are_not_given_again_while_others_pass(probe, clock, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "LEASE_CANDIDATES", 2)
+    a, b, c, d = (old_proxy(score=s) for s in (1.0, 2.0, 3.0, 4.0))
+    probe.answers = {a: 0.1, b: 0.2, c: 0.3, d: 0.4}
+    put(min_switch_seconds=0, max_switches_per_day=1000, ttl=0)
+    taken = [target()]
+    for _ in range(5):
+        clock.now += 60
+        slow()
+        taken.append(target())
+    assert taken == [a, b, c, d, a, b]  # all reported: the one reported longest ago comes back
+
+    clock.now += leases.LEASE_SLOW_SECONDS
+    slow()
+    assert target() is a  # forgotten: the fastest wins again
+
+
+def test_a_reported_exit_is_not_preferred_after_a_loss(probe, clock, old_proxy):
+    a, b, c = old_proxy(), old_proxy(), old_proxy()
+    probe.answers = {a: 0.1, b: 0.5, c: 0.9}
+    put(min_switch_seconds=0, ttl=0)
+    clock.now += 60
+    slow()
+    assert target() is b
+    probe.answers[b] = None
+    recheck()
+    recheck()
+    clock.now += 60
+    put(min_switch_seconds=0, ttl=0, prefer_egress=a.egress)
+    assert target() is c
+
+
+def test_a_refused_report_is_not_remembered(probe, clock, old_proxy):
+    old_proxy()
+    put(min_switch_seconds=600)
+    slow()
+    assert state.leases["s"].reported == {}
+
+
+def test_reports_can_be_turned_off(probe, clock, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "LEASE_SLOW_SECONDS", 0)
+    a, b, c = old_proxy(), old_proxy(), old_proxy()
+    probe.answers = {a: 0.1, b: 0.2, c: 0.3}
+    put(min_switch_seconds=0, ttl=0)
+    for expected in (b, a):
+        clock.now += 60
+        slow()
+        assert target() is expected
+
+
 def test_slow_keeps_exit_without_another_egress(probe, clock, old_proxy):
     a = old_proxy()
     old_proxy(egress=a.egress)

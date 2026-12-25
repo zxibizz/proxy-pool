@@ -56,6 +56,7 @@ def test_round_trip(path, probe, old_proxy):  # noqa: F811
     before = lease()
     before.switches = [time.time() - 10]
     before.generation = 5
+    before.reported = {"192.0.2.77": time.time() - 20}
     restart(path)
 
     q = state.pool[p.key]
@@ -65,10 +66,24 @@ def test_round_trip(path, probe, old_proxy):  # noqa: F811
     assert state.banned == {"192.0.2.9:80": banned_until}
     after = lease()
     assert after is not before and after.target is q and after.state == "verifying"
-    for key in persist.LEASE_PARAMS + persist.LEASE_STATE:
+    for key in persist.LEASE_PARAMS + persist.LEASE_REPORTED + persist.LEASE_STATE:
         if key not in ("state", "reason"):
             assert getattr(after, key) == getattr(before, key), key
     assert state.stats["restoring"] == 1
+
+
+def test_a_file_without_reported_exits_is_read(path, probe, old_proxy):  # noqa: F811
+    old_proxy()
+    put()
+    persist.save(path)
+    with open(path) as f:
+        data = json.load(f)
+    del data["leases"][0]["reported"]
+    with open(path, "w") as f:
+        json.dump(data, f)
+    state.leases.clear()
+    assert persist.load(path)
+    assert lease().reported == {} and lease().state == "verifying"
 
 
 def test_a_restored_exit_must_reach_every_url(path, probe, old_proxy):  # noqa: F811

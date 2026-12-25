@@ -29,7 +29,8 @@ LEASE_PARAMS = ("probe_url", "prefer_egress", "upstreams", "prefer_upstream_marg
 LEASE_STATE = ("state", "egress", "exit_id", "generation", "since", "chosen_at", "selected_at", "selected_url",
                "switches", "expires", "latency", "colo", "reason", "retry")
 LEASE_PORT = ("wants_port", "port")  # not in a file written before lease ports were handed out
-LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_PORT + LEASE_STATE
+LEASE_REPORTED = ("reported",)  # not in a file written before reported exits were remembered
+LEASE_FIELDS = ("name", "exit", "via") + LEASE_PARAMS + LEASE_PORT + LEASE_REPORTED + LEASE_STATE
 _numbers = itertools.count(1)  # snapshots in the order they were taken
 _writing = threading.Lock()
 _written = 0  # the number of the snapshot in the file
@@ -41,6 +42,7 @@ _written = 0  # the number of the snapshot in the file
 def _lease_record(lease):
     record = {key: getattr(lease, key) for key in ("name",) + LEASE_PARAMS + LEASE_PORT + LEASE_STATE}
     record["expires"] = lease.expires if lease.ttl else None  # JSON has no infinity
+    record["reported"] = dict(lease.reported)
     record["switches"] = list(lease.switches)  # changed in place, while a thread may be writing the snapshot
     target = lease.target
     record["via"] = None if target is None else "proxy" if isinstance(target, Proxy) else "upstream"
@@ -179,6 +181,8 @@ def _proxy(record):
 def _lease(record, proxies):
     if isinstance(record, dict) and not set(LEASE_PORT) & set(record):
         record = {**record, "wants_port": False, "port": None}
+    if isinstance(record, dict) and "reported" not in record:
+        record = {**record, "reported": {}}
     _record(record, LEASE_FIELDS, "lease")
     name = record["name"]
     _check(isinstance(name, str) and NAME_RE.fullmatch(name), "lease name")
@@ -209,6 +213,8 @@ def _lease(record, proxies):
         lease.expires = math.inf
     lease.selected_url = leases_mod.parse_probe_urls(record["selected_url"])  # a single URL in older files
     lease.switches = [_real(t, "lease switches") for t in _list(record["switches"], "lease switches")]
+    _check(isinstance(record["reported"], dict), "lease reported")
+    lease.reported = {x: _real(at, "lease reported") for x, at in record["reported"].items()}
     lease.latency = _real(record["latency"], "lease latency", optional=True)
     lease.colo = _text(record["colo"], "lease colo", optional=True)
     lease.reason = _text(record["reason"], "lease reason")

@@ -13,8 +13,8 @@ from . import upstream as upstream_mod
 from .checker import is_banned
 from .config import (
     CHECK_TIMEOUT, CHECK_URL, LEASE_CANDIDATES, LEASE_LOSS_FAILS, LEASE_MAX_PROBES_PER_MINUTE, LEASE_MIN_AGE, LEASE_MIN_REL,
-    LEASE_MIN_SELECT_INTERVAL, LEASE_PORT_RANGE, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_TTL, LEASE_TTL_MAX,
-    MAX_SESSIONS, NAME_RE, RECHECK_SECONDS,
+    LEASE_MIN_SELECT_INTERVAL, LEASE_PORT_RANGE, LEASE_PROBE_TIMEOUT, LEASE_REPROBE_SECONDS, LEASE_SLOW_SECONDS, LEASE_TTL,
+    LEASE_TTL_MAX, MAX_SESSIONS, NAME_RE, RECHECK_SECONDS,
 )
 from .proxy import Proxy
 from .state import background, leases, pool, port_leases, probe_times, reserve, stats
@@ -62,6 +62,7 @@ class Lease:
     reason: str = ""
     fails: int = 0  # failed probes in a row
     switches: list = field(default_factory=list)  # times of the changes of exit during the last day
+    reported: dict = field(default_factory=dict)  # exit_id -> when the client reported it slow
     expires: float = 0.0  # math.inf with ttl 0
     egress: str = ""  # egress IP of the exit when it was chosen
     exit_id: str | None = None  # the last exit, kept while there is none: the egress IP, or the target if unknown
@@ -266,6 +267,19 @@ def _allowed(lease, target):
     return not isinstance(target, Upstream) or target.name in lease.upstreams or target.spec in lease.upstreams
 
 
+def _reported_at(lease, exit_id):
+    """When the client reported this exit slow; 0 if it did not or LEASE_SLOW_SECONDS have passed."""
+    at = lease.reported.get(exit_id, 0)
+    return at if time.time() - at < LEASE_SLOW_SECONDS else 0
+
+
+def _rank(lease, exit_id):
+    """Order of preference: exits the client has not reported, then those reported longest ago; among equals the
+    previous exit, then the preferred egress."""
+    return (_reported_at(lease, exit_id), exit_id != lease.exit_id,
+            bool(lease.prefer_egress) and exit_id != lease.prefer_egress)
+
+
 def _candidates(lease, avoid):
     now = time.time()
     found = {p.key: p for p in pool.values() if p.ok}
@@ -276,9 +290,9 @@ def _candidates(lease, avoid):
     proxies = [p for p in found.values()
                if p.egress and (p.egress in known or now - p.added >= LEASE_MIN_AGE and p.rel >= LEASE_MIN_REL)
                and p.egress_flip < now - DAY and not is_banned(p) and not avoid(p)]
-    # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off
-    proxies.sort(key=lambda p: (p.egress != lease.exit_id,
-                                bool(lease.prefer_egress) and p.egress != lease.prefer_egress, p.score))
+    # The previous exit and the preferred egress come first, so that the limit on candidates cannot cut them off;
+    # reported exits come last, so that they do not crowd out the others
+    proxies.sort(key=lambda p: (*_rank(lease, p.egress), p.score))
     ups = [u for u in live_upstreams() if _allowed(lease, u) and not avoid(u)]
     return proxies[:LEASE_CANDIDATES] + ups
 
@@ -385,8 +399,7 @@ async def _select(lease, avoid=lambda target: False):
     if limited:
         targets = [t for t in targets if _exit_id(t) == lease.exit_id]
     if targets:
-        targets.sort(key=lambda t: (_exit_id(t) != lease.exit_id,
-                                    bool(lease.prefer_egress) and _exit_id(t) != lease.prefer_egress))
+        targets.sort(key=lambda t: _rank(lease, _exit_id(t)))
         targets = targets[:_grant(len(targets), lease.probe_url)]
         if not targets:
             return None, NO_BUDGET
@@ -395,6 +408,10 @@ async def _select(lease, avoid=lambda target: False):
     results = await asyncio.gather(*(_probe(t, lease.probe_url) for t in targets))
     # A target may have gone or moved while being probed (the probe bans a proxy that substitutes certificates)
     ok = [(t, r) for t, r, was in zip(targets, results, seen) if r is not None and _still_there(t, *was)]
+    # The probe may pass on an exit that is of no use to the client: one it reported is taken only if nothing else is left
+    if ok:
+        oldest = min(_reported_at(lease, _exit_id(*x)) for x in ok)
+        ok = [x for x in ok if _reported_at(lease, _exit_id(*x)) == oldest]
     # Keeping the address an account already knows matters more than speed: the previous exit wins if it passed,
     # then the preferred egress
     for wanted in (lease.exit_id, lease.prefer_egress):
@@ -549,6 +566,9 @@ async def slow(name):
         if refusal:
             return view(lease, refusal)
         label, egress = _label(lease.target), lease.egress
+        # Only an accepted report counts: a refused one may be about the exit before this one
+        lease.reported = {x: at for x, at in lease.reported.items() if _reported_at(lease, x)}
+        lease.reported[lease.exit_id] = time.time()
         chosen, why = await _select(lease, lambda t: _label(t) == label or bool(egress) and t.egress == egress)
         if chosen is None:  # a slow exit is still better than none
             why = why if why in (LIMIT_REACHED, NO_BUDGET) else "no other exit passed the probe"
