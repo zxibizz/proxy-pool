@@ -294,7 +294,12 @@ def _candidates(lease, avoid):
     # reported exits come last, so that they do not crowd out the others
     proxies.sort(key=lambda p: (*_rank(lease, p.egress), p.score))
     ups = [u for u in live_upstreams() if _allowed(lease, u) and not avoid(u)]
-    return proxies[:LEASE_CANDIDATES] + ups
+    found, cut = proxies[:LEASE_CANDIDATES], proxies[LEASE_CANDIDATES:]
+    # The last resorts are probed on top of the limit, or a lease could end up with no exit while one passes: the
+    # previous exit and the one reported longest ago
+    last = [next((p for p in cut if p.egress == lease.exit_id), None),
+            next((p for p in cut if _reported_at(lease, p.egress)), None)]
+    return found + [p for p in dict.fromkeys(last) if p] + ups
 
 
 def _cost(urls):

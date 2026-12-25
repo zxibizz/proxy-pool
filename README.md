@@ -327,10 +327,10 @@ A lease name is not a credential: anyone who can reach the proxy port can use it
 
 Exits change rarely on purpose. Exits are told apart by IP address: another proxy with the same exit IP is not a change.
 
-- **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The preferred egress is probed even if the proxy is new to the pool (so a client can get its address back after a pool restart). The **previous exit wins** if it passes, then `prefer_egress`, then the fastest, with `prefer_upstream_margin` in favor of an upstream.
+- **Selection.** Up to `LEASE_CANDIDATES` proxies and the listed upstreams are probed in parallel. A proxy qualifies with `LEASE_MIN_AGE` in the pool, a reliability of `LEASE_MIN_REL` and no change of exit IP within 24 hours; the age and reliability rules do not apply to the previous exit. The preferred egress is probed even if the proxy is new to the pool (so a client can get its address back after a pool restart). The **previous exit wins** if it passes, then `prefer_egress`, then the fastest (exits reported with `slow` come after all others), with `prefer_upstream_margin` in favor of an upstream.
 - **Loss.** The exit is probed every `LEASE_REPROBE_SECONDS`, and sooner after a failed request. It is lost after `LEASE_LOSS_FAILS` failed probes in a row, or when the proxy leaves the pool and its reserve, changes its exit IP or is banned, or the upstream goes down. A faster candidate is no reason to switch.
 - **`on_loss`.** A lost lease refuses traffic. With `refuse` it stays `lost` until you `PUT` it again. With `switch` the pool selects a new exit itself; if none passes, you have to `PUT` again.
-- **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so. The pool remembers the exit reported for `LEASE_SLOW_SECONDS`: until then this lease gets it again only if no other exit passes, the one reported longest ago first. So a client whose site refuses an exit that passes the probe works through the pool instead of getting the same few exits back.
+- **`slow`.** Moves to another exit IP, but not before `min_switch_seconds` after the current one was taken. If nothing else passes, the lease keeps what it has and `reason` says so. The pool remembers the exit reported for `LEASE_SLOW_SECONDS`, as long as the lease lives: until then this lease gets it again only if no other exit passes, the one reported longest ago first. So a client whose site refuses an exit that passes the probe works through the pool instead of getting the same few exits back.
 - **New `probe_url`.** The current exit is kept if it reaches every URL of the new value. If no exit does, the old one stays and `reason` says so.
 - **New `upstreams`.** An exit through an upstream no longer listed is dropped and a new one selected. It carries no more traffic, even while the selection has to wait for the limits below.
 - **Limits.** After `max_switches_per_day` changes, only the previous exit is probed; if it fails where a change is needed, the lease is `lost`. Selections of one lease are at least `LEASE_MIN_SELECT_INTERVAL` apart: a `PUT` or `slow` that comes sooner selects nothing and says so in `reason`, so repeat it later.
@@ -504,7 +504,7 @@ Removed: the password `egress=<IP>` (use a [lease](#session-leases); such a pass
 | `LEASE_TTL_MAX` | `86400` | Largest `ttl` a client may ask for |
 | `LEASE_REPROBE_SECONDS` | `300` | How often the exit of every lease is probed |
 | `LEASE_PROBE_TIMEOUT` | `15.0` | Time limit of a probe |
-| `LEASE_CANDIDATES` | `8` | Proxies probed per selection, in addition to the lease's upstreams |
+| `LEASE_CANDIDATES` | `8` | Proxies probed per selection, in addition to the lease's upstreams and up to two exits reported slow |
 | `LEASE_MIN_AGE` | `1800` | Time in the pool before a proxy qualifies |
 | `LEASE_MIN_REL` | `0.8` | Reliability a proxy needs to qualify (0 to 1) |
 | `LEASE_SLOW_SECONDS` | `21600` | How long an exit reported with `slow` is a last resort for that lease; `0` turns this off |

@@ -669,6 +669,39 @@ def test_a_reported_exit_is_not_preferred_after_a_loss(probe, clock, old_proxy):
     assert target() is c
 
 
+@pytest.mark.parametrize("limit", [0, 1000])
+def test_a_reported_exit_is_taken_back_when_nothing_else_will_do(probe, clock, old_proxy, monkeypatch, limit):
+    monkeypatch.setattr(leases, "LEASE_CANDIDATES", 2)
+    a = old_proxy()
+    params = {"min_switch_seconds": 0, "max_switches_per_day": limit, "ttl": 0}
+    put(**params)
+    others = [old_proxy() for _ in range(3)]
+    probe.answers = {p: None for p in others}
+    clock.now += 60
+    assert "not switched" in slow()["reason"] and target() is a
+    probe.answers[a] = None
+    recheck()
+    recheck()
+    assert state.leases["s"].state == "lost"
+    probe.answers[a] = 0.5
+    clock.now += 60
+    assert put(**params)["state"] == "active" and target() is a
+
+
+def test_another_reported_exit_is_probed_past_the_limit_on_candidates(probe, clock, old_proxy, monkeypatch):
+    monkeypatch.setattr(leases, "LEASE_CANDIDATES", 2)
+    a, b = old_proxy(score=0.1), old_proxy(score=0.2)
+    probe.answers = {a: 0.1, b: 0.2}
+    put(min_switch_seconds=0, ttl=0)
+    clock.now += 60
+    slow()
+    assert target() is b
+    probe.answers.update({old_proxy(): None for _ in range(3)})
+    clock.now += 60
+    slow()
+    assert target() is a
+
+
 def test_a_refused_report_is_not_remembered(probe, clock, old_proxy):
     old_proxy()
     put(min_switch_seconds=600)
