@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 
 # The package is pure Python, so the wheel is built once on the build platform.
-FROM --platform=$BUILDPLATFORM python:3.13-alpine AS build
+FROM --platform=$BUILDPLATFORM python:3.15-alpine AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY proxy_pool ./proxy_pool
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
-FROM python:3.13-alpine
+FROM python:3.15-alpine
 LABEL org.opencontainers.image.title="proxy-pool" \
       org.opencontainers.image.description="A live pool of free public proxies behind a single HTTP and SOCKS5 address" \
       org.opencontainers.image.source="https://github.com/zxibizz/proxy-pool" \
